@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# workbench (CLI entrypoint)
+# Unified management tool for Personal AI Engineering Workbench
+# ==============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKBENCH_ROOT="${SCRIPT_DIR}"
+
+cmd="${1:-help}"
+
+case "$cmd" in
+    check|verify)
+        shift || true
+        "${WORKBENCH_ROOT}/verify-project.sh" "${1:-.}"
+        ;;
+    status|profile)
+        shift || true
+        "${WORKBENCH_ROOT}/switch-profile.sh" "${1:-.}"
+        ;;
+    create)
+        shift
+        "${WORKBENCH_ROOT}/create-project.sh" "$@"
+        ;;
+    init)
+        "${WORKBENCH_ROOT}/init-workspace.sh"
+        ;;
+    setup-agent)
+        "${WORKBENCH_ROOT}/../adapters/antigravity/setup-antigravity-agent.sh"
+        ;;
+    help|-h|--help)
+        echo "Personal AI Engineering Workbench CLI"
+        echo ""
+        echo "Commands:"
+        echo "  workbench check [dir]       Run 8-point identity & boundary verification"
+        echo "  workbench status [dir]      Report active profile (Office or Personal) and Git email"
+        echo "  workbench create ...        Scaffold a new project mind (--profile <office|personal> --name <slug>)"
+        echo "  workbench init              Initialize machine Git conditional includes and folders"
+        echo "  workbench setup-agent       Install/update Antigravity plugin, rules, hooks, and MCP"
+        ;;
+    *)
+        echo "Unknown command: $cmd"
+        echo "Run 'workbench help' for usage."
+        exit 1
+        ;;
+esac
