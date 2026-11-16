@@ -1,0 +1,31 @@
+schema_version: "1.0.0"
+project_id: "sample-project"
+name: "Sample Project Name"
+description: "Short description of project functionality and ownership"
+profile: "personal" # Options: "office" | "personal"
+
+repository:
+  remote_origin: "git@github-personal:username/sample-project.git"
+  default_branch: "main"
+  expected_git_email: "asibulhasan23@gmail.com"
+
+stack:
+  language: "typescript" # e.g., typescript, python, java, go
+  framework: "nextjs"    # e.g., nextjs, express, fastapi, spring-boot
+  database: "postgresql" # e.g., postgresql, mysql, redis, none
+  runtime: "node-22"
+
+commands:
+  install: "npm install"
+  lint: "npm run lint"
+  test: "npm test"
+  build: "npm run build"
+
+memory:
+  local_path: ".agent/memory"
+  allow_auto_sync: false
+
+servers:
+  allowed_server_ids:
+    - "sample-staging"
+    - "sample-production"

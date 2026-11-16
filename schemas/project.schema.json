@@ -1,0 +1,80 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProjectManifest",
+  "description": "Validation schema for .agent/project.yaml in Personal AI Engineering Workbench",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "project_id",
+    "name",
+    "profile",
+    "repository",
+    "stack",
+    "commands"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0.0"]
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["office", "personal"]
+    },
+    "repository": {
+      "type": "object",
+      "required": ["remote_origin", "default_branch", "expected_git_email"],
+      "properties": {
+        "remote_origin": { "type": "string" },
+        "default_branch": { "type": "string" },
+        "expected_git_email": { "type": "string", "format": "email" }
+      }
+    },
+    "stack": {
+      "type": "object",
+      "required": ["language"],
+      "properties": {
+        "language": { "type": "string" },
+        "framework": { "type": "string" },
+        "database": { "type": "string" },
+        "runtime": { "type": "string" }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "required": ["test"],
+      "properties": {
+        "install": { "type": "string" },
+        "lint": { "type": "string" },
+        "test": { "type": "string" },
+        "build": { "type": "string" }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "local_path": { "type": "string" },
+        "allow_auto_sync": { "type": "boolean" }
+      }
+    },
+    "servers": {
+      "type": "object",
+      "properties": {
+        "allowed_server_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+profile: personal
+description: "Scoped MCP service permissions for Personal profile"
+
+mcp_servers:
+  filesystem:
+    enabled: true
+    allow_write: true
+    allowed_roots:
+      - "~/Development/Personal"
+      - "~/app/features"
+    forbidden_paths:
+      - "~/.ssh"
+      - "~/.gnupg"
+      - "~/Development/Office"
+      - "~/Pridebook"
+
+  github:
+    enabled: true
+    read_only: false
+    account_alias: "github-personal"
+    allowed_orgs:
+      - "asibul"
+      - "aidly"
+    toolsets:
+      - "repos"
+      - "issues"
+      - "pull_requests"
+
+  workspace_memory:
+    enabled: true
+    namespace: "personal"
+    allow_cross_project_search: false
+    require_human_gate_on_save: true
+
+  servers:
+    enabled: true
+    production_mode: "read-only"
+    allow_shell_exec: false
+    allowed_read_tools:
+      - "get_container_status"
+      - "tail_logs"
+      - "check_health"

@@ -1,0 +1,33 @@
+profile_id: office
+name: "Office Mind (Pridesys)"
+description: "Enterprise office development environment for Pridesys repositories, documentation, and corporate infrastructure."
+
+git:
+  identity_name: "Asibul Hasan (Pridesys)"
+  identity_email: "pridesys.8004@gmail.com"
+  ssh_key_path: "~/.ssh/id_ed25519_github_office"
+  ssh_host_alias: "github-office"
+  allowed_orgs:
+    - "pridesys"
+    - "pridesys-it"
+
+directories:
+  canonical_root: "~/Development/Office"
+  recognized_paths:
+    - "~/Development/Office"
+    - "~/Pridebook"
+
+memory:
+  namespace: "office"
+  storage_directory: "~/.local/share/agent-memory/office"
+  allow_global_elevation_without_prompt: false
+
+servers:
+  default_environment: "development"
+  enforce_production_readonly: true
+  elevated_approval_required:
+    - "restart"
+    - "deploy"
+    - "migrate"
+    - "stop"
+    - "rm"

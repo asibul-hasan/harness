@@ -1,0 +1,31 @@
+profile_id: personal
+name: "Personal Mind (Aidly & Experiments)"
+description: "Personal projects, Aidly PMS, open-source repositories, and private side projects."
+
+git:
+  identity_name: "Asibul Hasan (Personal)"
+  identity_email: "asibulhasan23@gmail.com"
+  ssh_key_path: "~/.ssh/id_ed25519_github_personal"
+  ssh_host_alias: "github-personal"
+  allowed_orgs:
+    - "asibul"
+    - "aidly"
+
+directories:
+  canonical_root: "~/Development/Personal"
+  recognized_paths:
+    - "~/Development/Personal"
+    - "~/app/features"
+
+memory:
+  namespace: "personal"
+  storage_directory: "~/.local/share/agent-memory/personal"
+  allow_global_elevation_without_prompt: false
+
+servers:
+  default_environment: "development"
+  enforce_production_readonly: true
+  elevated_approval_required:
+    - "restart"
+    - "deploy"
+    - "database_changes"

@@ -1,0 +1,42 @@
+profile: office
+description: "Scoped MCP service permissions for Office profile"
+
+mcp_servers:
+  filesystem:
+    enabled: true
+    allow_write: true
+    allowed_roots:
+      - "~/Development/Office"
+      - "~/Pridebook"
+    forbidden_paths:
+      - "~/.ssh"
+      - "~/.gnupg"
+      - "~/Development/Personal"
+      - "~/app/features/aidly"
+      - "~/app/features/aidlybot"
+
+  github:
+    enabled: true
+    read_only: true
+    account_alias: "github-office"
+    allowed_orgs:
+      - "pridesys"
+    toolsets:
+      - "repos"
+      - "issues"
+      - "pull_requests"
+
+  workspace_memory:
+    enabled: true
+    namespace: "office"
+    allow_cross_project_search: false
+    require_human_gate_on_save: true
+
+  servers:
+    enabled: true
+    production_mode: "read-only"
+    allow_shell_exec: false
+    allowed_read_tools:
+      - "get_container_status"
+      - "tail_logs"
+      - "check_health"

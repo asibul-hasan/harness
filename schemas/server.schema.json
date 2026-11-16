@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ServerDefinition",
+  "description": "Validation schema for server profiles in Personal AI Engineering Workbench",
+  "type": "object",
+  "required": [
+    "server_id",
+    "project_id",
+    "environment",
+    "host_alias",
+    "access"
+  ],
+  "properties": {
+    "server_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "string",
+      "enum": ["development", "testing", "staging", "production"]
+    },
+    "host_alias": {
+      "type": "string"
+    },
+    "access": {
+      "type": "object",
+      "required": ["default_mode"],
+      "properties": {
+        "default_mode": {
+          "type": "string",
+          "enum": ["read-only", "read-write"]
+        },
+        "allow_logs": { "type": "boolean" },
+        "allow_status": { "type": "boolean" },
+        "allow_shell": { "type": "boolean" },
+        "allow_restart": { "type": "boolean" },
+        "approval_required": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
