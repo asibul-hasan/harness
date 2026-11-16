@@ -89,3 +89,17 @@ Before staging, committing, or pushing code:
 - **Passwordless Authentication:** SSH key authentication is configured via host aliases: `68`, `stage`, `pridebook-stage`, and `192.168.111.68`.
 - **Execution Command:** Execute commands remotely via `ssh 68 "<command>"`.
 - **Zero Prompting:** Never prompt the user for SSH keys or passwords for this server.
+
+---
+
+## 9. Mandatory Plan-First Human Approval Gate
+Before processing or executing any state-changing, destructive, configuration-altering, deployment, or server-mutating task:
+1. **Formulate Structured Action Plan:** The agent or MCP server must generate a concrete plan detailing:
+   - **Target:** Affected server, file, container, or service.
+   - **Why (Intent & Impact):** Motivation, intended objective, and why the action is necessary.
+   - **How (Methodology & Steps):** Exact command list, configuration modifications, or script executions.
+   - **Risk Assessment:** Potential side effects, service downtime, or state loss.
+   - **Rollback Plan:** Specific procedure to revert changes if the operation fails.
+2. **Present Plan to Human:** Surface the plan clearly to the user (e.g. via an interactive plan artifact or prompt).
+3. **Await Explicit Confirmation:** Mutating operations (`execute_approved_action`, remote service modifications, container terminations, migrations) remain **STRICTLY BLOCKED** until the user explicitly approves (`"Approved"`, clicking Proceed, or `record_user_approval`).
+4. **Enforce State Validation:** If a plan is rejected or unapproved, the action must immediately abort with zero modifications to the system.

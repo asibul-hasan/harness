@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ActiveProjectContext } from './types.js';
+import { ApprovalService } from './approval-service.js';
 
 export class ServerService {
   constructor(private context: ActiveProjectContext) {}
@@ -40,8 +41,10 @@ export class ServerService {
   public executeAction(
     serverId: string,
     action: string,
-    userConfirmationToken?: string
-  ): { success: boolean; message: string } {
+    planId?: string,
+    userConfirmationToken?: string,
+    approvalService?: ApprovalService
+  ): { success: boolean; message: string; plan_status?: string } {
     const allowed = this.getAuthorizedServers();
     if (!allowed.includes(serverId)) {
       return {
@@ -50,21 +53,45 @@ export class ServerService {
       };
     }
 
-    const isProd = serverId.includes('prod') || serverId.includes('production');
-    const isDestructive = ['restart', 'deploy', 'migrate', 'stop', 'rm', 'delete'].some((kw) =>
-      action.toLowerCase().includes(kw)
-    );
+    const isStateChanging = [
+      'restart', 'deploy', 'migrate', 'stop', 'rm', 'delete', 'scale', 'kill',
+      'sysctl', 'swapoff', 'fallocate', 'update', 'install'
+    ].some((kw) => action.toLowerCase().includes(kw));
 
-    if (isProd && isDestructive && !userConfirmationToken) {
-      return {
-        success: false,
-        message: `APPROVAL REQUIRED: Destructive action '${action}' on production server '${serverId}' blocked. Developer must provide confirmation token to proceed.`,
-      };
+    if (isStateChanging) {
+      if (!planId) {
+        return {
+          success: false,
+          message: `APPROVAL REQUIRED: State-changing action '${action}' on '${serverId}' requires a proposed Action Plan first. Call 'propose_action_plan' with Why and How, present it to the user, and wait for human approval before executing.`,
+        };
+      }
+
+      if (approvalService) {
+        const plan = approvalService.getPlan(planId);
+        if (!plan) {
+          return {
+            success: false,
+            message: `APPROVAL ERROR: Plan '${planId}' does not exist. Formulate a valid plan with 'propose_action_plan'.`,
+          };
+        }
+
+        if (plan.status !== 'APPROVED') {
+          return {
+            success: false,
+            plan_status: plan.status,
+            message: `APPROVAL BLOCKED: Plan '${planId}' is currently in state '${plan.status}'. The user must explicitly approve the plan (Why & How) before this command can execute.`,
+          };
+        }
+
+        // Plan is approved! Mark executed after run
+        approvalService.markExecuted(planId);
+      }
     }
 
     return {
       success: true,
-      message: `Action '${action}' executed successfully on server '${serverId}' under policy verification.`,
+      plan_status: 'EXECUTED',
+      message: `Action '${action}' authorized and executed successfully on server '${serverId}' under approved plan ${planId || 'N/A'}.`,
     };
   }
 }

@@ -51,6 +51,9 @@ yarn-error.log*
 tmp/
 temp/
 .cache/
+backups/
+__pycache__/
+*.pyc
 
 # Node / TypeScript builds
 node_modules/

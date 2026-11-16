@@ -7,10 +7,11 @@ import { z } from 'zod';
 import { ProjectResolver } from './project-resolver.js';
 import { MemoryService } from './memory-service.js';
 import { ServerService } from './server-service.js';
+import { ApprovalService } from './approval-service.js';
 
 const server = new McpServer({
   name: 'agent-workspace-mcp',
-  version: '1.0.0',
+  version: '1.1.0',
 });
 
 const resolver = new ProjectResolver();
@@ -19,7 +20,8 @@ function getServices() {
   const context = resolver.resolve();
   const memory = new MemoryService(context);
   const serverService = new ServerService(context);
-  return { context, memory, serverService };
+  const approvalService = new ApprovalService(context);
+  return { context, memory, serverService, approvalService };
 }
 
 // 1. get_active_project
@@ -339,22 +341,132 @@ server.tool(
   }
 );
 
-// 10. execute_approved_action
+// 10. propose_action_plan (NEW: Mandatory Planning Step)
+server.tool(
+  'propose_action_plan',
+  'Formulate and register a structured execution plan with Why and How justification before performing state-changing tasks',
+  {
+    title: z.string().describe('Short descriptive title of the task (e.g. Tune swappiness and flush swap)'),
+    target: z.string().describe('The target system, file, or server (e.g. server:68, repo:aidly)'),
+    why: z.string().describe('Clear justification explaining why this change is necessary and beneficial'),
+    how: z.string().describe('Step-by-step procedure detailing how the changes will be carried out'),
+    commands: z.array(z.string()).describe('Exact list of shell commands or modifications to be executed'),
+    risk_level: z.enum(['low', 'medium', 'high', 'critical']).describe('Assessed operational risk level'),
+    rollback_plan: z.string().describe('Concrete steps and commands to undo the change if issues arise'),
+  },
+  async (params) => {
+    try {
+      const { approvalService } = getServices();
+      const plan = approvalService.proposePlan(params);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                message: 'Action plan registered. Present this plan (Why and How) to the user and obtain explicit approval before execution.',
+                plan,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error proposing action plan: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 11. get_pending_plans (NEW: List Plans Awaiting Approval)
+server.tool(
+  'get_pending_plans',
+  'Retrieve all proposed action plans that are currently awaiting user approval',
+  {},
+  async () => {
+    try {
+      const { approvalService } = getServices();
+      const plans = approvalService.listPendingPlans();
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ count: plans.length, pending_plans: plans }, null, 2),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error listing pending plans: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 12. record_user_approval (NEW: Record Human Approval)
+server.tool(
+  'record_user_approval',
+  'Record explicit user approval for a proposed action plan after the human approves',
+  {
+    planId: z.string().describe('The plan ID to approve (e.g. PLAN-20261116-ABCD)'),
+    approver: z.string().default('user').describe('Identity or confirmation of approver'),
+  },
+  async ({ planId, approver }) => {
+    try {
+      const { approvalService } = getServices();
+      const approvedPlan = approvalService.approvePlan(planId, approver);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                message: `Plan '${planId}' is now APPROVED. Execution of actions under this plan is now permitted.`,
+                plan: approvedPlan,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error recording approval: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 13. execute_approved_action (Updated with Plan Approval Enforcement)
 server.tool(
   'execute_approved_action',
-  'Execute a verified server action with human-in-the-loop approval gating',
+  'Execute a verified server action with mandatory human-in-the-loop plan approval gating',
   {
     serverId: z.string().describe('Target server identifier'),
-    action: z.string().describe('Action to execute (e.g. restart_container, tail_logs)'),
+    action: z.string().describe('Action to execute (e.g. restart_container, sysctl_swappiness)'),
+    planId: z.string().optional().describe('The approved plan ID authorizing this action'),
     userConfirmationToken: z
       .string()
       .optional()
       .describe('Human approval token for destructive actions on production'),
   },
-  async ({ serverId, action, userConfirmationToken }) => {
+  async ({ serverId, action, planId, userConfirmationToken }) => {
     try {
-      const { serverService } = getServices();
-      const result = serverService.executeAction(serverId, action, userConfirmationToken);
+      const { serverService, approvalService } = getServices();
+      const result = serverService.executeAction(
+        serverId,
+        action,
+        planId,
+        userConfirmationToken,
+        approvalService
+      );
       return {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       };

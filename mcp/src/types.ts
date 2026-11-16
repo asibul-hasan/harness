@@ -49,3 +49,18 @@ export interface ActiveProjectContext {
   isIdentityValid: boolean;
   isRemoteValid: boolean;
 }
+
+export interface ActionPlan {
+  plan_id: string;
+  project_id: string;
+  title: string;
+  target: string;
+  why: string;
+  how: string;
+  commands: string[];
+  risk_level: 'low' | 'medium' | 'high' | 'critical';
+  rollback_plan: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'EXECUTED';
+  created_at: string;
+  approved_at?: string;
+}
