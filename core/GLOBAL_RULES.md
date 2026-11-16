@@ -81,3 +81,11 @@ Before staging, committing, or pushing code:
 - **Global Elevation Criteria:** Promote knowledge to global memory (`memory/global/`) **ONLY** if it represents a universally applicable, domain-agnostic engineering pattern.
 - **Evidence-Based Records:** Every memory entry must record: `Project ID`, `Category`, `Information`, `Source`, `Verified Date`, and `Confidence`.
 - **Human Gate:** Memory updates must be proposed to the user first; never automatically promote private project findings to global rules without explicit human sign-off.
+
+---
+
+## 8. Office Server Routing (Staging '68')
+- **Server Identity:** When the user refers to `"68"`, `"stage"`, or `"stage server"`, the target is Office Staging Server `192.168.111.68` (user `pridebook`).
+- **Passwordless Authentication:** SSH key authentication is configured via host aliases: `68`, `stage`, `pridebook-stage`, and `192.168.111.68`.
+- **Execution Command:** Execute commands remotely via `ssh 68 "<command>"`.
+- **Zero Prompting:** Never prompt the user for SSH keys or passwords for this server.

@@ -1,0 +1,21 @@
+schema_version: "1.0.0"
+server_id: "pridebook-staging"
+project_id: "office-pridesys"
+environment: "staging"
+host_alias: "68"
+aliases:
+  - "68"
+  - "stage"
+  - "pridebook-stage"
+host_name: "192.168.111.68"
+user: "pridebook"
+
+access:
+  default_mode: "read-write"
+  allow_logs: true
+  allow_status: true
+  allow_shell: true
+  allow_restart: true
+  approval_required:
+    - "drop_database"
+    - "format_disk"

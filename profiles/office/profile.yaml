@@ -25,6 +25,14 @@ memory:
 servers:
   default_environment: "development"
   enforce_production_readonly: true
+  known_servers:
+    - id: "pridebook-staging"
+      aliases:
+        - "68"
+        - "stage"
+        - "pridebook-stage"
+      host: "192.168.111.68"
+      environment: "staging"
   elevated_approval_required:
     - "restart"
     - "deploy"
