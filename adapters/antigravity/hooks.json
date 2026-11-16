@@ -1,0 +1,11 @@
+{
+  "workbench-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/session-start.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

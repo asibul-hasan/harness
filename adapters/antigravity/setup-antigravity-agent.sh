@@ -85,6 +85,13 @@ Or use the agent-workspace-mcp tool: get_active_project.
 Use agent-workspace-mcp tools for search_project_memory, save_project_memory, and get_server_status.
 EOF
 
+# 5. Install SessionStart Hooks
+echo "-> Installing SessionStart Lifecycle Hook..."
+mkdir -p "${PLUGIN_TARGET_DIR}/hooks"
+cp "${WORKBENCH_ROOT}/adapters/antigravity/hooks.json" "${PLUGIN_TARGET_DIR}/hooks.json"
+cp "${WORKBENCH_ROOT}/adapters/antigravity/hooks/session-start.py" "${PLUGIN_TARGET_DIR}/hooks/session-start.py"
+chmod +x "${PLUGIN_TARGET_DIR}/hooks/session-start.py"
+
 echo ""
 echo "✓ Antigravity agent integration completed successfully!"
 echo "=========================================================="
