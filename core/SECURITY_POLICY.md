@@ -75,5 +75,6 @@ Server profiles enforce least-privilege operations:
 
 ## 3. Secret Management & Redaction Standards
 1. **Never Commit Secrets:** `.env`, `.env.*`, `credentials.json`, `*.pem`, `*.key` are strictly ignored by `.gitignore`.
-2. **Never Echo Secrets:** The agent must never print, dump, or display base64/plaintext credentials in tool responses, summaries, or artifacts.
-3. **Sanitized Error Reporting:** When command execution fails, stack traces containing API keys, tokens, or private endpoints must be masked before inclusion in logs or memory.
+2. **Never Echo or Inline Secrets:** The agent and MCP tools must never print, dump, display, or inline plaintext credentials in command-lines (`echo '<pass>' | sudo -S`, `sshpass -p '<pass>'`, `password='...'`), tool responses, summaries, or artifacts.
+3. **Mandatory Environment Sourcing:** All credentials, SSH passwords, and database secrets must be read and sourced exclusively from environment variables (e.g. from `.env` files or system environment) and referenced as variable expansions (`"$VAR"`) without echoing their literal values.
+4. **Sanitized Error Reporting:** When command execution fails, stack traces containing API keys, tokens, or private endpoints must be masked before inclusion in logs or memory.

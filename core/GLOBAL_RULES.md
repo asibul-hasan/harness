@@ -62,7 +62,7 @@ Before executing any server-directed command or invoking a server management too
 - **Verify Environment:** Check environment tier (`development`, `staging`, `production`).
 - **Read-Only Default:** Prefer read-only inspection (status checks, container logs, system resource usage).
 - **Destructive Operations Approval Gate:** Never execute destructive operations (restarts, schema migrations, deployments, config overwrites, service terminations, deletions) without explicit, human-confirmed approval.
-- **Zero Secret Exposure:** Never log, print, echo, or display passwords, private keys, authorization tokens, or decrypted connection strings.
+- **Zero Secret Exposure & Mandatory Env Sourcing:** Never log, print, echo, or display passwords, private keys, authorization tokens, or decrypted connection strings. Never inline plaintext passwords into shell commands (e.g. `echo 'pass' | sudo -S`, `password='...'`, or script arguments). All credentials, SSH passwords, and database secrets must be sourced and read exclusively from environment variables (e.g. `.env` files or process environment) and passed via variable references without echoing their literal values.
 
 ---
 
@@ -73,6 +73,7 @@ Before staging, committing, or pushing code:
 - **Verify Author Identity:** Check `git config user.email` matches the active profile (e.g. office email for office repos; personal email for personal repos).
 - **Inspect Staged Diffs:** Check `git status -s` and `git diff --cached` to verify no unrelated files, credentials, or stray configuration are staged.
 - **Zero Cross-Push:** Never push to another project's repository under any circumstances.
+- **Daily Push Cadence:** Active changes and working commits must be pushed to the remote repository at least once every day (minimum single daily push) after passing verification and approval, preventing stale branches and ensuring cloud synchronization.
 
 ---
 
