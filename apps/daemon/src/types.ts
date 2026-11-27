@@ -327,6 +327,7 @@ export interface AppSettings {
   showTokenWidget: boolean
   reduceMotion: boolean
   ollamaBaseUrl: string
+  openAiBaseUrl?: string
   modelAllowlist?: string[]
   roleModels: RoleModelConfig
   agentDefaults: {

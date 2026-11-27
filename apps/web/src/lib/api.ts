@@ -113,6 +113,7 @@ export interface AppSettings {
   showTokenWidget: boolean
   reduceMotion: boolean
   ollamaBaseUrl: string
+  openAiBaseUrl?: string
   roleModels: {
     chat: string
     agent: string

@@ -68,10 +68,12 @@ function ToggleRow({
 
 function CredentialDialog({
   provider,
+  openAiEndpoint,
   onClose,
   onSave,
 }: {
   provider: LiveProvider | null
+  openAiEndpoint?: string
   onClose: () => void
   onSave: (hint: string, rawKey: string) => void
 }) {
@@ -91,7 +93,8 @@ function CredentialDialog({
     }
     setState('testing')
     setMsg('')
-    const res = await s.testProviderConnection(provider.id, value)
+    const candidateEndpoint = provider.id === 'openai' ? openAiEndpoint : undefined
+    const res = await s.testProviderConnection(provider.id, value, candidateEndpoint)
     if (res.ok) {
       setState('ok')
       setMsg(`${res.message} · ${res.latencyMs}ms`)
@@ -136,10 +139,12 @@ function Providers() {
   const [testingId, setTestingId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [ollamaUrl, setOllamaUrl] = useState(() => s.liveSettings?.ollamaBaseUrl || 'http://127.0.0.1:11434')
+  const [openAiUrl, setOpenAiUrl] = useState(() => s.liveSettings?.openAiBaseUrl || 'https://api.openai.com/v1')
 
   useEffect(() => {
     if (s.liveSettings?.ollamaBaseUrl) setOllamaUrl(s.liveSettings.ollamaBaseUrl)
-  }, [s.liveSettings?.ollamaBaseUrl])
+    if (s.liveSettings?.openAiBaseUrl) setOpenAiUrl(s.liveSettings.openAiBaseUrl)
+  }, [s.liveSettings?.ollamaBaseUrl, s.liveSettings?.openAiBaseUrl])
 
   if (s.liveProviders.length === 0) {
     return (
@@ -235,6 +240,27 @@ function Providers() {
                   </Button>
                 </div>
               )}
+              {lp.id === 'openai' && s.daemonConnected && (
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={openAiUrl}
+                    onChange={(e) => setOpenAiUrl(e.target.value)}
+                    aria-label="OpenAI endpoint URL"
+                    placeholder="https://api.openai.com/v1"
+                    className="h-8 flex-1 rounded-lg border border-line bg-bg px-2.5 font-mono text-[11.5px] outline-none focus:border-action"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      await s.updateWorkbenchSettings({ openAiBaseUrl: openAiUrl })
+                      s.toast('Saved OpenAI endpoint & refreshed models', 'success')
+                    }}
+                  >
+                    Save URL
+                  </Button>
+                </div>
+              )}
               {caps.length > 0 && <div className="mt-3 flex flex-wrap gap-1">{caps.map((c) => <Badge key={c}>{c}</Badge>)}</div>}
               <div className="mt-3 flex gap-2 border-t border-line pt-3">
                 {!lp.local && (
@@ -264,7 +290,8 @@ function Providers() {
                     onClick={async () => {
                       setTestingId(lp.id)
                       try {
-                        const res = await s.testProviderConnection(lp.id, undefined, lp.local ? ollamaUrl : undefined)
+                        const candidateEndpoint = lp.local ? ollamaUrl : lp.id === 'openai' ? openAiUrl : undefined
+                        const res = await s.testProviderConnection(lp.id, undefined, candidateEndpoint)
                         setOverrides((prev) => {
                           const next = { ...prev }
                           delete next[lp.id]
@@ -285,6 +312,7 @@ function Providers() {
         })}
         <CredentialDialog
           provider={editing}
+          openAiEndpoint={openAiUrl}
           onClose={() => setEditing(null)}
           onSave={async (hint, rawKey) => {
             const target = editing!

@@ -97,7 +97,10 @@ function defaultSettings(config: DaemonConfig): AppSettings {
     showTokenWidget: true,
     reduceMotion: false,
     ollamaBaseUrl: config.ollamaBaseUrl,
+    openAiBaseUrl: undefined,
     modelAllowlist: [
+      'zai-org/glm-5.3-flash',
+      'deepseek-ai/deepseek-v4.1-flash-1017',
       'gemini-2.5-flash',
       'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
@@ -256,6 +259,9 @@ export class SettingsStore {
       ...(typeof patch.reduceMotion === 'boolean' ? { reduceMotion: patch.reduceMotion } : {}),
       ...(typeof patch.ollamaBaseUrl === 'string' && patch.ollamaBaseUrl.trim()
         ? { ollamaBaseUrl: patch.ollamaBaseUrl.trim().replace(/\/$/, '') }
+        : {}),
+      ...(typeof patch.openAiBaseUrl === 'string'
+        ? { openAiBaseUrl: patch.openAiBaseUrl.trim() ? patch.openAiBaseUrl.trim().replace(/\/$/, '') : undefined }
         : {}),
       modelAllowlist: Array.isArray(patch.modelAllowlist)
         ? patch.modelAllowlist.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)

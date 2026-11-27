@@ -54,9 +54,11 @@ export function resolveWorkbenchRoot(): string {
 
 export function loadDaemonConfig(overrides?: Partial<DaemonConfig>): DaemonConfig {
   const workbenchRoot = overrides?.workbenchRoot || resolveWorkbenchRoot()
-  parseDotEnv(path.join(workbenchRoot, '.env'))
-  parseDotEnv(path.join(workbenchRoot, '.env.local'))
-  parseDotEnv(path.join(workbenchRoot, 'apps', 'daemon', '.env'))
+  if (process.env.NODE_ENV !== 'test') {
+    parseDotEnv(path.join(workbenchRoot, '.env'))
+    parseDotEnv(path.join(workbenchRoot, '.env.local'))
+    parseDotEnv(path.join(workbenchRoot, 'apps', 'daemon', '.env'))
+  }
 
   const dataDir =
     overrides?.dataDir ||

@@ -4,7 +4,7 @@ import * as http from 'node:http'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { verifyProject8Point } from '@workbench/agent-workspace-mcp/core'
 import { createDaemonServer, type DaemonRuntime } from '../index.js'
 
@@ -55,6 +55,14 @@ function makeTempProject(opts: {
 
 describe('Aidly AI Daemon & Workbench Bridge', () => {
   const cleanups: Array<() => Promise<void> | void> = []
+
+  beforeEach(() => {
+    delete process.env.OPENAI_API_KEY
+    delete process.env.OPENAI_BASE_URL
+    delete process.env.ANTHROPIC_API_KEY
+    delete process.env.ANTHROPIC_BASE_URL
+    delete process.env.GEMINI_API_KEY
+  })
 
   afterEach(async () => {
     while (cleanups.length > 0) {
@@ -1349,5 +1357,113 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     const resolved = await rt.providers.resolveModel()
     expect(resolved.modelName).toBe('gemini-2.5-flash')
     expect(resolved.entitlement).toBe('available')
+  }, 25000)
+
+  it('supports custom OpenAI-compatible endpoint with reasoning content streaming', async () => {
+    let capturedAuth = ''
+    const mockCustomEndpoint = http.createServer((req, res) => {
+      capturedAuth = req.headers.authorization || ''
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'zai-org/glm-5.3-flash', object: 'model', created: 1700000000, owned_by: 'custom' },
+              { id: 'deepseek-ai/deepseek-v4.1-flash-1017', object: 'model', created: 1700000000, owned_by: 'custom' },
+            ],
+          })
+        )
+        return
+      }
+
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        res.write(`data: ${JSON.stringify({ id: 'c1', choices: [{ delta: { reasoning_content: 'Let me think about this...' } }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ id: 'c1', choices: [{ delta: { content: 'Here is the final answer.' } }] })}\n\n`)
+        res.write(`data: [DONE]\n\n`)
+        res.end()
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    await new Promise<void>((r) => mockCustomEndpoint.listen(0, '127.0.0.1', r))
+    const customPort = (mockCustomEndpoint.address() as { port: number }).port
+    cleanups.push(
+      () =>
+        new Promise<void>((r) => {
+          mockCustomEndpoint.closeAllConnections?.()
+          mockCustomEndpoint.close(() => r())
+        })
+    )
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-data-custom-oai-'))
+    const projDir = makeTempProject({
+      id: 'custom-oai-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/custom-oai-proj.git',
+    })
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(projDir, { recursive: true, force: true }))
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'custom-oai-proj' }),
+    })
+
+    // Configure openAiBaseUrl in settings
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ openAiBaseUrl: `http://127.0.0.1:${customPort}/v1` }),
+    })
+
+    // Save key
+    const saveRes = await fetch(`${baseUrl}/api/providers/openai/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'custom-token-xyz' }),
+    })
+    const saveData = (await saveRes.json()) as any
+    const oaiProv = saveData.providers.find((p: any) => p.id === 'openai')
+    expect(oaiProv.status).toBe('ready')
+    expect(oaiProv.models.some((m: any) => m.modelName === 'zai-org/glm-5.3-flash')).toBe(true)
+    const glm = oaiProv.models.find((m: any) => m.modelName === 'zai-org/glm-5.3-flash')
+    expect(glm.caps).toContain('reasoning')
+
+    // Test stream with reasoning_content
+    const reasoningDeltas: string[] = []
+    const contentDeltas: string[] = []
+    const streamRes = await rt.providers.streamChat({
+      model: glm,
+      messages: [{ role: 'user', content: 'Hello' }],
+      tools: [],
+      onReasoningDelta: (chunk) => reasoningDeltas.push(chunk),
+      onTextDelta: (chunk) => contentDeltas.push(chunk),
+    })
+
+    expect(capturedAuth).toBe('Bearer custom-token-xyz')
+    expect(reasoningDeltas.join('')).toBe('Let me think about this...')
+    expect(contentDeltas.join('')).toBe('Here is the final answer.')
+    expect(streamRes.reasoning).toBe('Let me think about this...')
+    expect(streamRes.text).toBe('Here is the final answer.')
   }, 25000)
 })

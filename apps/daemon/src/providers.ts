@@ -296,12 +296,14 @@ function googleModelPriority(modelName: string): number {
 
 function openaiModelPriority(modelName: string): number {
   const lower = modelName.toLowerCase()
-  if (lower.endsWith(':free')) return 0
-  if (lower === 'gpt-5') return 2
-  if (lower === 'gpt-5-mini' || lower === 'gpt-4o-mini') return 4
-  if (lower === 'gpt-4.1') return 6
-  if (lower === 'gpt-4.1-mini') return 8
-  if (lower === 'gpt-4o') return 10
+  if (lower.includes('glm-5.3-flash') || lower.includes('glm')) return 0
+  if (lower.includes('deepseek')) return 1
+  if (lower.endsWith(':free')) return 2
+  if (lower === 'gpt-5') return 4
+  if (lower === 'gpt-5-mini' || lower === 'gpt-4o-mini') return 6
+  if (lower === 'gpt-4.1') return 8
+  if (lower === 'gpt-4.1-mini') return 10
+  if (lower === 'gpt-4o') return 12
   let score = 30
   if (lower.startsWith('gpt-5')) score = 14
   else if (lower.startsWith('o4-') || lower.startsWith('o3')) score = 16
@@ -416,7 +418,12 @@ export class ProviderRegistry {
   }
 
   private getOpenAIBaseUrl(): string {
-    return (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
+    const fromSettings = this.settingsStore?.getSettings().openAiBaseUrl?.trim()
+    return (
+      fromSettings ||
+      process.env.OPENAI_BASE_URL ||
+      'https://api.openai.com/v1'
+    ).replace(/\/$/, '')
   }
 
   private getAnthropicBaseUrl(): string {
@@ -479,14 +486,12 @@ export class ProviderRegistry {
     const modelName = String(raw.id || '').trim()
     if (!modelName) return null
     if (OPENAI_SKIP_PATTERN.test(modelName)) return null
-    const baseAllowed = /^(gpt-|o1|o3|o4|chatgpt-)/i.test(modelName) || modelName.includes('/') || modelName.endsWith(':free')
-    if (!baseAllowed) return null
 
     const lower = modelName.toLowerCase()
     const isFree = lower.endsWith(':free')
     const isMini = lower.includes('mini') || lower.includes('nano')
-    const isReasoning = /^(o1|o3|o4)|gpt-5|reasoning|-r1\b/i.test(lower)
-    const isVision = /gpt-4o|gpt-4\.1|gpt-5|vision/i.test(lower)
+    const isReasoning = /^(o1|o3|o4)|gpt-5|reasoning|-r1\b|glm|deepseek|qwq|thinking/i.test(lower)
+    const isVision = /gpt-4o|gpt-4\.1|gpt-5|vision|vl\b/i.test(lower)
 
     const caps: string[] = ['tools']
     if (isVision) caps.push('vision')
@@ -591,8 +596,8 @@ export class ProviderRegistry {
     }
   }
 
-  private async listLiveOpenAIModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
-    const base = this.getOpenAIBaseUrl()
+  private async listLiveOpenAIModels(apiKey: string, signal?: AbortSignal, customEndpoint?: string): Promise<ModelInfo[]> {
+    const base = (customEndpoint || this.getOpenAIBaseUrl()).replace(/\/$/, '')
     const res = await fetch(`${base}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal,
@@ -1026,7 +1031,7 @@ export class ProviderRegistry {
 
       const loader =
         providerId === 'openai'
-          ? (k: string, s: AbortSignal) => this.listLiveOpenAIModels(k, s)
+          ? (k: string, s: AbortSignal) => this.listLiveOpenAIModels(k, s, candidateEndpoint)
           : providerId === 'anthropic'
             ? (k: string, s: AbortSignal) => this.listLiveAnthropicModels(k, s)
             : (k: string, s: AbortSignal) => this.listLiveGoogleModels(k, s)
@@ -1427,6 +1432,7 @@ export class ProviderRegistry {
     tools: LlmToolDef[]
     signal?: AbortSignal
     onTextDelta: (chunk: string) => void
+    onReasoningDelta?: (chunk: string) => void
   }): Promise<StreamTurnResult> {
     const apiKey = this.getApiKey('openai')
     if (!apiKey) {
@@ -1483,6 +1489,7 @@ export class ProviderRegistry {
     const decoder = new TextDecoder()
     let buffer = ''
     let text = ''
+    let reasoningText = ''
     const tcMap = new Map<number, { id: string; name: string; rawArgs: string }>()
     let input = 0
     let output = 0
@@ -1507,6 +1514,13 @@ export class ProviderRegistry {
           if (delta?.content) {
             text += delta.content
             params.onTextDelta(delta.content)
+          }
+          if (delta?.reasoning_content) {
+            reasoningText += delta.reasoning_content
+            params.onReasoningDelta?.(delta.reasoning_content)
+          } else if (delta?.reasoning) {
+            reasoningText += delta.reasoning
+            params.onReasoningDelta?.(delta.reasoning)
           }
           if (Array.isArray(delta?.tool_calls)) {
             for (const item of delta.tool_calls) {
@@ -1542,13 +1556,13 @@ export class ProviderRegistry {
 
     return {
       text,
-      reasoning: '',
+      reasoning: reasoningText,
       toolCalls,
       usage: {
         input: input || Math.round(JSON.stringify(oaiMessages).length / 4),
-        output: output || Math.max(1, Math.round(text.length / 4)),
+        output: output || Math.max(1, Math.round((text.length + reasoningText.length) / 4)),
         cached,
-        reasoning,
+        reasoning: reasoning || Math.round(reasoningText.length / 4),
       },
     }
   }
