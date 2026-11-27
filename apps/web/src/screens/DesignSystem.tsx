@@ -52,7 +52,7 @@ export function DesignSystem() {
               <div className="text-[16px]">Primary content 16 — Inter</div>
               <div className="text-[14px]">Standard UI 14 — Inter</div>
               <div className="text-[12px] text-muted">Compact label 12</div>
-              <div className="font-mono text-[13px] text-accent-fg">IN 124.8K · OUT 28.4K — JetBrains Mono</div>
+              <div className="font-mono text-[13px] text-accent-fg">IN 4.2K · OUT 840 — JetBrains Mono</div>
             </div>
           </Card>
           <Card title="Buttons & states">
@@ -99,9 +99,9 @@ export function DesignSystem() {
 
         <Card title="Tool card variants">
           <SectionLabel className="mb-1">Collapsed · Running · Error</SectionLabel>
-          <ToolCard call={{ server: 'github', tool: 'search_issues', args: { repo: 'pride/erp' }, status: 'done', ms: 182, perm: 'read', result: '2 results' }} />
-          <ToolCard call={{ server: 'filesystem', tool: 'write_file', args: { path: 'src/a.ts' }, status: 'running', perm: 'write' }} />
-          <ToolCard call={{ server: 'linear', tool: 'list_issues', args: { team: 'ENG' }, status: 'error', perm: 'read', result: 'ECONNREFUSED 127.0.0.1:7341' }} />
+          <ToolCard call={{ server: 'agent-workspace', tool: 'get_active_project', args: { repo: 'aidly/workbench' }, status: 'done', ms: 18, perm: 'read', result: 'Verified · 8/8 checks passed' }} />
+          <ToolCard call={{ server: 'workspace', tool: 'write_file', args: { path: 'src/a.ts' }, status: 'running', perm: 'write' }} />
+          <ToolCard call={{ server: 'custom-mcp', tool: 'list_items', args: { scope: 'active' }, status: 'error', perm: 'read', result: 'ECONNREFUSED 127.0.0.1:7341' }} />
         </Card>
       </div>
     </div>

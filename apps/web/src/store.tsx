@@ -1,26 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import {
-  APPROVALS,
-  AUDIT_SEED,
-  AUTOMATION_SEED,
-  MCP_SERVERS,
-  MODELS,
-  PROJECTS,
-  SESSIONS,
-  TASKS,
-  type Approval,
-  type AuditEntry,
-  type Automation,
-  type Model,
-  type Project,
-  type Route,
-  type Task,
+import type {
+  Agent,
+  Approval,
+  AuditEntry,
+  Automation,
+  Model,
+  Project,
+  Route,
+  Task,
 } from './data'
-import { INSTRUCTION_LAYERS, type InstructionLayer } from './memory'
+import type { ContextPart, InstructionLayer, MemNode } from './memory'
 import {
   api,
   desktop,
   mapRawProjectToUi,
+  type AppSettings,
+  type CompactionRecord,
   type GlobalMemoryFile,
   type KnowledgeDocItem,
   type LiveApproval,
@@ -30,8 +25,14 @@ import {
   type LiveProvider,
   type LiveRepo,
   type LiveSession,
+  type LiveSkill,
+  type PermLevel,
+  type PermissionsPolicy,
+  type ResourceCategory,
+  type StorageStats,
   type StreamEvent,
 } from './lib/api'
+import type { ExecState, Msg } from './screens/chat/types'
 
 export type InspectorTab = 'context' | 'tools' | 'files' | 'activity'
 export type { Approval }
@@ -52,6 +53,70 @@ export type Usage = {
   lifetime: number
 }
 
+export interface StoreTestSeed {
+  projects?: Array<Project | LiveProject>
+  projectId?: string
+  models?: Model[]
+  modelId?: string
+  providers?: LiveProvider[]
+  mcpServers?: LiveMcpServer[]
+  approvals?: LiveApproval[]
+  audit?: AuditEntry[]
+  tasks?: Task[]
+  agentTree?: Agent | null
+  automations?: Automation[]
+  sessions?: Array<{ id: string; title: string; project: string; model: string; when: string; tokens: number }>
+  liveSessions?: LiveSession[]
+  instructions?: InstructionLayer[]
+  memory?: LiveMemoryBundle | null
+  knowledge?: KnowledgeDocItem[]
+  contextParts?: ContextPart[]
+  summaryTree?: MemNode[]
+  compactions?: CompactionRecord[]
+  initialChatMsgs?: Msg[]
+  initialChatState?: ExecState
+  repos?: LiveRepo[]
+  projectFiles?: string[]
+  usage?: Usage
+  simulateOfflineChat?: boolean
+  permissions?: PermissionsPolicy
+  settings?: AppSettings
+  storage?: StorageStats
+  skills?: LiveSkill[]
+}
+
+const DEFAULT_PROJECT: Project = {
+  id: '',
+  name: 'No active project',
+  desc: 'Register or create a project to begin.',
+  root: '~',
+  remote: 'NONE',
+  branch: '—',
+  identity: 'UNSET',
+  color: '#3B82F6',
+  health: 'healthy',
+  last: '—',
+}
+
+const DEFAULT_MODEL: Model = {
+  id: 'unselected',
+  label: 'No model selected',
+  provider: 'Local daemon',
+  ctx: 128_000,
+  inRate: 0,
+  outRate: 0,
+}
+
+const ZERO_USAGE: Usage = {
+  input: 0,
+  output: 0,
+  cached: 0,
+  reasoning: 0,
+  context: 0,
+  children: 0,
+  lifetime: 0,
+}
+
 function usePersisted<T>(key: string, initial: T) {
   const [v, setV] = useState<T>(() => {
     try {
@@ -69,7 +134,7 @@ function usePersisted<T>(key: string, initial: T) {
 
 const IS_TEST = Boolean(import.meta.env?.VITEST)
 
-function useStoreValue() {
+function useStoreValue(testSeed?: StoreTestSeed) {
   const [route, setRoute] = usePersisted<Route>('route', 'chat')
   const [themePref, setThemePref] = usePersisted<'dark' | 'light' | 'system'>('theme', 'dark')
   const [systemDark, setSystemDark] = useState(
@@ -87,50 +152,52 @@ function useStoreValue() {
   const [inspectorOpen, setInspectorOpen] = usePersisted('inspector-open', true)
   const [inspectorTab, setInspectorTab] = usePersisted<InspectorTab>('inspector-tab', 'context')
   const [inspectorWidth, setInspectorWidth] = usePersisted('inspector-width', 330)
-  const [modelId, setModelId] = usePersisted('model', 'gpt-5')
-  const [projectId, setProjectId] = usePersisted('project', 'prj-pride')
+  const [modelId, setModelId] = usePersisted('model', testSeed?.modelId ?? '')
+  const [projectId, setProjectId] = usePersisted('project', testSeed?.projectId ?? '')
   const [agentMode, setAgentMode] = usePersisted<AgentMode>('mode', 'Agent')
-  const [permMode, setPermMode] = usePersisted<PermMode>('perm', 'Ask every time')
+  const [permMode, setPermModeState] = usePersisted<PermMode>('perm', 'Ask every time')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
   const [approval, setApproval] = useState<(LiveApproval & { onResolve?: (r: Decision) => void }) | null>(null)
 
-  const [approvals, setApprovals] = useState<LiveApproval[]>(APPROVALS)
+  const [approvals, setApprovals] = useState<LiveApproval[]>(() => testSeed?.approvals ?? [])
   const [decisions, setDecisions] = useState<Record<string, Decision>>({})
-  const [tasks, setTasks] = useState<Task[]>(TASKS)
+  const [tasks, setTasks] = useState<Task[]>(() => testSeed?.tasks ?? [])
   const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>('overview')
-  const [automations, setAutomations] = useState<Automation[]>(AUTOMATION_SEED)
+  const [automations, setAutomations] = useState<Automation[]>(() => testSeed?.automations ?? [])
   const [memoryTab, setMemoryTab] = useState<MemoryTab>('project')
   const [instrLayer, setInstrLayer] = useState<'global' | 'project' | 'path' | 'session'>('project')
-  const [audit, setAudit] = useState<AuditEntry[]>(AUDIT_SEED)
+  const [audit, setAudit] = useState<AuditEntry[]>(() => testSeed?.audit ?? [])
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [usage, setUsage] = useState<Usage>({
-    input: 124_800,
-    output: 28_400,
-    cached: 61_200,
-    reasoning: 9_800,
-    context: 168_000,
-    children: 31_400,
-    lifetime: 18_420_000,
-  })
+  const [usage, setUsage] = useState<Usage>(() => testSeed?.usage ?? ZERO_USAGE)
 
   // Live Daemon & Desktop State
   const isDesktop = desktop.isDesktop()
   const [daemonConnected, setDaemonConnected] = useState(false)
   const [daemonError, setDaemonError] = useState<string | null>(null)
-  const [liveProjects, setLiveProjects] = useState<LiveProject[]>([])
-  const [liveModels, setLiveModels] = useState<Model[]>(MODELS)
-  const [liveProviders, setLiveProviders] = useState<LiveProvider[]>([])
-  const [liveMcpServers, setLiveMcpServers] = useState<LiveMcpServer[]>(MCP_SERVERS as unknown as LiveMcpServer[])
-  const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
+  const [liveProjects, setLiveProjects] = useState<LiveProject[]>(
+    () => (testSeed?.projects as LiveProject[] | undefined) ?? []
+  )
+  const [liveModels, setLiveModels] = useState<Model[]>(() => testSeed?.models ?? [])
+  const [liveProviders, setLiveProviders] = useState<LiveProvider[]>(() => testSeed?.providers ?? [])
+  const [liveMcpServers, setLiveMcpServers] = useState<LiveMcpServer[]>(() => testSeed?.mcpServers ?? [])
+  const [liveSessions, setLiveSessions] = useState<LiveSession[]>(() => testSeed?.liveSessions ?? [])
   const [activeSession, setActiveSessionState] = useState<LiveSession | null>(null)
-  const [projectFiles, setProjectFiles] = useState<string[]>([])
+  const [projectFiles, setProjectFiles] = useState<string[]>(() => testSeed?.projectFiles ?? [])
   const [gitChanges, setGitChanges] = useState<Array<{ path: string; kind: 'Created' | 'Modified' }>>([])
-  const [liveRepos, setLiveRepos] = useState<LiveRepo[]>([])
-  const [liveInstructions, setLiveInstructions] = useState<InstructionLayer[]>(INSTRUCTION_LAYERS)
-  const [liveMemory, setLiveMemory] = useState<LiveMemoryBundle | null>(null)
+  const [liveRepos, setLiveRepos] = useState<LiveRepo[]>(() => testSeed?.repos ?? [])
+  const [liveInstructions, setLiveInstructions] = useState<InstructionLayer[]>(
+    () => testSeed?.instructions ?? []
+  )
+  const [liveMemory, setLiveMemory] = useState<LiveMemoryBundle | null>(() => testSeed?.memory ?? null)
   const [liveGlobalMemory, setLiveGlobalMemory] = useState<GlobalMemoryFile[]>([])
-  const [liveKnowledge, setLiveKnowledge] = useState<KnowledgeDocItem[]>([])
+  const [liveKnowledge, setLiveKnowledge] = useState<KnowledgeDocItem[]>(() => testSeed?.knowledge ?? [])
+  const [livePermissions, setLivePermissions] = useState<PermissionsPolicy>(
+    () => testSeed?.permissions ?? { permMode: 'Ask every time', matrices: {} }
+  )
+  const [liveSettings, setLiveSettings] = useState<AppSettings | null>(() => testSeed?.settings ?? null)
+  const [liveStorage, setLiveStorage] = useState<StorageStats | null>(() => testSeed?.storage ?? null)
+  const [liveSkills, setLiveSkills] = useState<LiveSkill[]>(() => testSeed?.skills ?? [])
 
   const chatStreamApprovalRef = useRef<
     ((planId: string, decision: Decision) => Promise<void>) | null
@@ -170,7 +237,7 @@ function useStoreValue() {
   }, [])
 
   const refreshWorkbench = useCallback(async () => {
-    if (IS_TEST) return
+    if (IS_TEST || testSeed) return
     try {
       const boot = await api.getBootstrap()
       const mappedProjects = boot.projects.map(mapRawProjectToUi)
@@ -183,6 +250,8 @@ function useStoreValue() {
         if (!boot.models.some((m) => m.id === modelId)) {
           setModelId(boot.activeSession?.modelId || boot.models[0].id)
         }
+      } else {
+        setLiveModels([])
       }
       setLiveProviders(boot.providers)
       setLiveMcpServers(boot.mcpServers)
@@ -197,23 +266,31 @@ function useStoreValue() {
       if (boot.memory) setLiveMemory(boot.memory)
       if (boot.globalMemory) setLiveGlobalMemory(boot.globalMemory)
       if (boot.knowledge) setLiveKnowledge(boot.knowledge)
+      if (boot.permissions) {
+        setLivePermissions(boot.permissions)
+        setPermModeState(boot.permissions.permMode)
+      }
+      if (boot.settings) setLiveSettings(boot.settings)
+      if (boot.storage) setLiveStorage(boot.storage)
+      if (boot.skills) setLiveSkills(boot.skills)
     } catch (err: any) {
       setDaemonConnected(false)
       setDaemonError(err?.message || 'Aidly AI daemon unreachable')
     }
-  }, [applyApprovalsFromServer, modelId, setModelId, setProjectId, syncFromSession])
+  }, [applyApprovalsFromServer, modelId, setModelId, setPermModeState, setProjectId, syncFromSession, testSeed])
 
   useEffect(() => {
-    if (!IS_TEST) {
+    if (!IS_TEST && !testSeed) {
       void refreshWorkbench()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const projectsList: Array<Project | LiveProject> = daemonConnected && liveProjects.length > 0 ? liveProjects : PROJECTS
-  const modelsList = daemonConnected && liveModels.length > 0 ? liveModels : MODELS
-  const model = modelsList.find((m) => m.id === modelId) ?? modelsList[0]
-  const project = projectsList.find((p) => p.id === projectId) ?? projectsList[0]
-  const activeLiveProject = liveProjects.find((p) => p.id === project.id) ?? null
+  const projectsList: Array<Project | LiveProject> = liveProjects
+  const modelsList = liveModels
+  const model = modelsList.find((m) => m.id === modelId) ?? modelsList[0] ?? DEFAULT_MODEL
+  const project = projectsList.find((p) => p.id === projectId) ?? projectsList[0] ?? DEFAULT_PROJECT
+  const activeLiveProject =
+    liveProjects.find((p) => 'verification' in p && p.id === project.id) ?? null
 
   const switchProject = useCallback(
     async (id: string) => {
@@ -237,11 +314,192 @@ function useStoreValue() {
         if (res.memory) setLiveMemory(res.memory)
         if (res.globalMemory) setLiveGlobalMemory(res.globalMemory)
         if (res.knowledge) setLiveKnowledge(res.knowledge)
+        if (res.skills) setLiveSkills(res.skills)
       } catch (err: any) {
         toast(`Failed switching project: ${err?.message || err}`, 'danger')
       }
     },
     [applyApprovalsFromServer, daemonConnected, setProjectId, syncFromSession, toast]
+  )
+
+  const setPermMode = useCallback(
+    (mode: PermMode) => {
+      setPermModeState(mode)
+      setLivePermissions((p) => ({ ...p, permMode: mode }))
+      if (daemonConnected) {
+        void api
+          .updatePermissions({ permMode: mode })
+          .then((res) => setLivePermissions(res.permissions))
+          .catch(() => {})
+      }
+    },
+    [daemonConnected, setPermModeState]
+  )
+
+  const updatePermissionsPolicy = useCallback(
+    async (
+      mode: PermMode,
+      targetProjectId?: string,
+      matrix?: Partial<Record<ResourceCategory, PermLevel>>
+    ) => {
+      setPermModeState(mode)
+      if (!daemonConnected) {
+        setLivePermissions((cur) => ({
+          permMode: mode,
+          matrices:
+            targetProjectId && matrix
+              ? {
+                  ...cur.matrices,
+                  [targetProjectId]: { ...(cur.matrices[targetProjectId] || {}), ...matrix } as Record<
+                    ResourceCategory,
+                    PermLevel
+                  >,
+                }
+              : cur.matrices,
+        }))
+        return
+      }
+      const res = await api.updatePermissions({ permMode: mode, projectId: targetProjectId, matrix })
+      setLivePermissions(res.permissions)
+      setPermModeState(res.permissions.permMode)
+    },
+    [daemonConnected, setPermModeState]
+  )
+
+  const testMcpServer = useCallback(
+    (payload: Parameters<typeof api.testMcpServer>[0]) => api.testMcpServer(payload),
+    []
+  )
+
+  const addMcpServer = useCallback(
+    async (payload: Parameters<typeof api.addMcpServer>[0]) => {
+      const res = await api.addMcpServer(payload)
+      setLiveMcpServers(res.mcpServers)
+      return res.mcpServers
+    },
+    []
+  )
+
+  const reconnectMcpServer = useCallback(
+    async (id: string) => {
+      if (!daemonConnected) {
+        toast(`Reconnect requested for ${id}`, 'neutral')
+        return liveMcpServers
+      }
+      const res = await api.reconnectMcpServer(id)
+      setLiveMcpServers(res.mcpServers)
+      return res.mcpServers
+    },
+    [daemonConnected, liveMcpServers, toast]
+  )
+
+  const removeMcpServer = useCallback(async (id: string) => {
+    const res = await api.removeMcpServer(id)
+    setLiveMcpServers(res.mcpServers)
+    return res.deleted
+  }, [])
+
+  const updateMcpToolPref = useCallback(
+    async (
+      serverId: string,
+      toolName: string,
+      patch: { enabled?: boolean; permOverride?: PermLevel }
+    ) => {
+      setLiveMcpServers((prev) =>
+        prev.map((sv) =>
+          sv.id === serverId
+            ? {
+                ...sv,
+                tools: sv.tools.map((t) =>
+                  t.name === toolName
+                    ? {
+                        ...t,
+                        ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+                        ...(patch.permOverride ? { permOverride: patch.permOverride } : {}),
+                      }
+                    : t
+                ),
+              }
+            : sv
+        )
+      )
+      if (!daemonConnected) return
+      const res = await api.updateMcpToolPref(serverId, toolName, patch)
+      setLiveMcpServers(res.mcpServers)
+    },
+    [daemonConnected]
+  )
+
+  const testProviderConnection = useCallback(
+    (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) =>
+      api.testProvider(providerId, apiKey, endpoint),
+    []
+  )
+
+  const saveProviderKey = useCallback(
+    async (providerId: 'openai' | 'anthropic' | 'google', apiKey: string) => {
+      const res = await api.saveProviderKey(providerId, apiKey)
+      setLiveProviders(res.providers)
+      setLiveModels(res.models)
+      return res
+    },
+    []
+  )
+
+  const deleteProviderKey = useCallback(async (providerId: 'openai' | 'anthropic' | 'google') => {
+    const res = await api.deleteProviderKey(providerId)
+    setLiveProviders(res.providers)
+    setLiveModels(res.models)
+    return res
+  }, [])
+
+  const updateWorkbenchSettings = useCallback(
+    async (patch: Record<string, unknown>) => {
+      if (!daemonConnected) return null
+      const res = await api.updateSettings(patch)
+      setLiveSettings(res.settings)
+      setLiveProviders(res.providers)
+      setLiveModels(res.models)
+      return res.settings
+    },
+    [daemonConnected]
+  )
+
+  const importWorkbenchSettings = useCallback(
+    async (payload: unknown) => {
+      if (!daemonConnected) return null
+      const res = await api.importSettings(payload)
+      setLiveSettings(res.settings)
+      if (res.permissions) {
+        setLivePermissions(res.permissions)
+        setPermModeState(res.permissions.permMode)
+      }
+      setLiveProviders(res.providers)
+      setLiveModels(res.models)
+      return res.settings
+    },
+    [daemonConnected, setPermModeState]
+  )
+
+  const clearWorkbenchCaches = useCallback(async () => {
+    const res = await api.clearCaches()
+    setLiveStorage(res.storage)
+    return res.freedBytes
+  }, [])
+
+  const createWorkbenchBackup = useCallback(async () => {
+    const res = await api.createBackup()
+    setLiveStorage(res.storage)
+    return res
+  }, [])
+
+  const saveWorkbenchSkill = useCallback(
+    async (payload: { name: string; body: string; scope?: 'global' | 'project' }) => {
+      const res = await api.saveSkill(payload)
+      setLiveSkills(res.skills)
+      return res.skills
+    },
+    []
   )
 
   const verifyActiveProject = useCallback(
@@ -412,14 +670,14 @@ function useStoreValue() {
       usage.cached * model.inRate * 0.1 +
       usage.output * model.outRate) /
     1_000_000
-  const CHILD = modelsList.find((m) => m.id === 'gemini-pro') ?? modelsList[0]
+  const CHILD = modelsList.find((m) => m.id === 'gemini-pro') ?? modelsList[0] ?? DEFAULT_MODEL
   const childCost =
     (usage.children * 0.85 * CHILD.inRate + usage.children * 0.15 * CHILD.outRate) / 1_000_000
   const cost = mainCost + childCost
   const ctxPct = Math.min(100, Math.round((usage.context / (model.ctx || 128_000)) * 100))
 
   const pending = approvals.filter((a) => !decisions[a.id])
-  const auditSeq = useRef(119)
+  const auditSeq = useRef(1)
 
   const resolveApproval = useCallback(
     (id: string, d: Decision, a?: LiveApproval) => {
@@ -517,17 +775,16 @@ function useStoreValue() {
     [syncFromSession]
   )
 
-  const sessionsForUi =
-    daemonConnected && liveSessions.length > 0
-      ? liveSessions.map((x) => ({
-          id: x.id,
-          title: x.title,
-          project: project.name,
-          model: modelsList.find((m) => m.id === x.modelId)?.label || x.modelId,
-          when: new Date(x.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          tokens: x.usage.input + x.usage.output,
-        }))
-      : SESSIONS
+  const sessionsForUi = daemonConnected
+    ? liveSessions.map((x) => ({
+        id: x.id,
+        title: x.title,
+        project: project.name,
+        model: modelsList.find((m) => m.id === x.modelId)?.label || x.modelId,
+        when: new Date(x.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        tokens: x.usage.input + x.usage.output,
+      }))
+    : (testSeed?.sessions ?? [])
 
   return {
     route,
@@ -600,6 +857,10 @@ function useStoreValue() {
     liveMemory,
     liveGlobalMemory,
     liveKnowledge,
+    livePermissions,
+    liveSettings,
+    liveStorage,
+    liveSkills,
     sessionsForUi,
     activeSession,
     setActiveSession: syncFromSession,
@@ -623,14 +884,29 @@ function useStoreValue() {
     registerStreamApprovalHandler,
     handleSessionSyncFromStream,
     applyApprovalsFromServer,
+    testMcpServer,
+    addMcpServer,
+    reconnectMcpServer,
+    removeMcpServer,
+    updateMcpToolPref,
+    updatePermissionsPolicy,
+    testProviderConnection,
+    saveProviderKey,
+    deleteProviderKey,
+    updateWorkbenchSettings,
+    importWorkbenchSettings,
+    clearWorkbenchCaches,
+    createWorkbenchBackup,
+    saveWorkbenchSkill,
+    testSeed,
   }
 }
 
 type Store = ReturnType<typeof useStoreValue>
 const Ctx = createContext<Store | null>(null)
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const value = useStoreValue()
+export function StoreProvider({ children, testSeed }: { children: ReactNode; testSeed?: StoreTestSeed }) {
+  const value = useStoreValue(testSeed)
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

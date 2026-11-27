@@ -2,6 +2,7 @@ import type { ActionPlan } from '@workbench/agent-workspace-mcp/core'
 import type { McpManager } from './mcp-manager.js'
 import type { LlmConversationItem, LlmToolDef, ProviderRegistry } from './providers.js'
 import type { SessionStore } from './session-store.js'
+import type { SettingsStore } from './settings-store.js'
 import type {
   ActivityEvent,
   AgentMode,
@@ -12,6 +13,7 @@ import type {
   Decision,
   McpServerSummary,
   ModelInfo,
+  PermLevel,
   PermMode,
   ProjectSummary,
   SummaryNode,
@@ -59,8 +61,70 @@ export class ChatEngine {
     private bridge: WorkbenchBridge,
     private mcp: McpManager,
     private providers: ProviderRegistry,
-    private sessions: SessionStore
+    private sessions: SessionStore,
+    private settingsStore?: SettingsStore
   ) {}
+
+  private evaluatePermission(params: {
+    project: ProjectSummary
+    session: ChatSession
+    server: string
+    tool: string
+    args: Record<string, unknown>
+    isWrite: boolean
+    permMode: PermMode
+  }): { decision: PermLevel; reason?: string; risk: 'normal' | 'warning' | 'critical' } {
+    const { project, session, server, tool, args, isWrite, permMode } = params
+    const pref = this.mcp.getToolPref(project.id, server, tool)
+    const risk = isWrite ? classifyRisk(server, tool, args) : 'normal'
+
+    if (!pref.enabled) {
+      return { decision: 'deny', reason: `Tool '${server}.${tool}' is disabled in MCP Center.`, risk }
+    }
+    if (isWrite && !project.verification.passed) {
+      return { decision: 'deny', reason: '8-point project identity verification failed. Write operations are blocked.', risk }
+    }
+    if (pref.permOverride === 'deny') {
+      return { decision: 'deny', reason: `Tool '${server}.${tool}' is denied by MCP Center tool policy.`, risk }
+    }
+
+    const cat = this.settingsStore?.resolveToolCategory(server, tool, args) ?? (isWrite ? 'file_write' : 'file_read')
+    const matrix = this.settingsStore?.getEffectiveMatrix(project.id, permMode)
+    const matrixLevel = matrix?.[cat]
+
+    if (matrixLevel === 'deny') {
+      return {
+        decision: 'deny',
+        reason: `Permission policy denies '${cat}' operations in '${permMode}' mode.`,
+        risk,
+      }
+    }
+    if (isWrite && permMode === 'Restricted') {
+      return { decision: 'deny', reason: 'Permission mode is Restricted; write/execute tools are disabled.', risk }
+    }
+    if (risk === 'critical' || cat === 'destructive' || cat === 'deployment') {
+      return { decision: 'ask', risk: risk === 'normal' ? 'warning' : risk }
+    }
+
+    const key = `${server}.${tool}`
+    if (pref.permOverride === 'allow') {
+      return { decision: 'allow', risk }
+    }
+    if (pref.permOverride === 'ask') {
+      if (permMode === 'Allow approved' && session.sessionApprovedTools.includes(key)) {
+        return { decision: 'allow', risk }
+      }
+      return { decision: 'ask', risk }
+    }
+
+    if (matrixLevel === 'allow' || (!isWrite && !matrixLevel)) {
+      return { decision: 'allow', risk }
+    }
+    if (permMode === 'Allow approved' && session.sessionApprovedTools.includes(key)) {
+      return { decision: 'allow', risk }
+    }
+    return { decision: 'ask', risk }
+  }
 
   public stopSession(project: ProjectSummary, sessionId: string): ChatSession | null {
     const ac = this.activeAborts.get(sessionId)
@@ -305,6 +369,7 @@ export class ChatEngine {
     for (const srv of servers) {
       if (srv.status !== 'connected') continue
       for (const tool of srv.tools) {
+        if (tool.enabled === false || tool.permOverride === 'deny') continue
         if (mode === 'Plan' && tool.perm === 'write') continue
         const llmName = `${srv.id.replace(/[^a-zA-Z0-9_]/g, '_')}__${tool.name.replace(/[^a-zA-Z0-9_]/g, '_')}`
         routeMap.set(llmName, { server: srv.id, tool: tool.name, perm: tool.perm })
@@ -521,41 +586,47 @@ export class ChatEngine {
       this.sessions.createSession(project, params.modelId || 'ollama')
 
     const isWrite = this.mcp.isWriteTool(server, tool)
-    if (isWrite) {
-      if (!project.verification.passed) {
-        const call: ToolCallRecord = {
-          id: uid(),
-          server,
-          tool,
-          args,
-          status: 'error',
-          perm: 'write',
-          result: 'Blocked: 8-point project identity verification failed.',
-        }
-        const msg: ChatMessage = { id: uid(), kind: 'tool', call, createdAt: new Date().toISOString() }
-        session.messages.push(msg)
-        session.execState = 'failed'
-        this.sessions.saveSession(project, session)
-        emit({ type: 'message_add', message: msg })
-        emit({ type: 'done', session })
-        return session
-      }
+    const evalPerm = this.evaluatePermission({ project, session, server, tool, args, isWrite, permMode })
 
-      const key = `${server}.${tool}`
-      const canAuto = permMode === 'Allow approved' && session.sessionApprovedTools.includes(key)
-      if (!canAuto) {
-        return this.pauseForApproval({
-          project,
-          session,
-          server,
-          tool,
-          args,
-          modelId: session.modelId,
-          mode: 'Agent',
-          permMode,
-          emit,
-        })
+    if (evalPerm.decision === 'deny') {
+      const call: ToolCallRecord = {
+        id: uid(),
+        server,
+        tool,
+        args,
+        status: 'error',
+        perm: isWrite ? 'write' : 'read',
+        result: evalPerm.reason || 'Blocked by permission policy.',
       }
+      const msg: ChatMessage = { id: uid(), kind: 'tool', call, createdAt: new Date().toISOString() }
+      session.messages.push(msg)
+      session.execState = 'failed'
+      this.sessions.appendAudit(project, {
+        actor: `Aidly AI · ${session.id}`,
+        action: `Blocked ${server}.${tool}`,
+        target: project.id,
+        tool: `${server}.${tool}`,
+        risk: evalPerm.risk,
+        decision: 'deny',
+      })
+      this.sessions.saveSession(project, session)
+      emit({ type: 'message_add', message: msg })
+      emit({ type: 'done', session })
+      return session
+    }
+
+    if (evalPerm.decision === 'ask') {
+      return this.pauseForApproval({
+        project,
+        session,
+        server,
+        tool,
+        args,
+        modelId: session.modelId,
+        mode: 'Agent',
+        permMode,
+        emit,
+      })
     }
 
     const toolMsgId = uid()
@@ -900,66 +971,61 @@ export class ChatEngine {
             continue
           }
 
-          if (route.perm === 'write') {
-            if (!project.verification.passed) {
-              const blockedCall: ToolCallRecord = {
-                id: uid(),
-                server: route.server,
-                tool: route.tool,
-                args: tc.args,
-                status: 'error',
-                perm: 'write',
-                result: '8-point identity verification failed. Write operations are blocked.',
-              }
-              const msg: ChatMessage = { id: uid(), kind: 'tool', call: blockedCall, createdAt: new Date().toISOString() }
-              session.messages.push(msg)
-              emit({ type: 'message_add', message: msg })
-              continue
+          const evalPerm = this.evaluatePermission({
+            project,
+            session,
+            server: route.server,
+            tool: route.tool,
+            args: tc.args,
+            isWrite: route.perm === 'write',
+            permMode,
+          })
+
+          if (evalPerm.decision === 'deny') {
+            const deniedCall: ToolCallRecord = {
+              id: uid(),
+              server: route.server,
+              tool: route.tool,
+              args: tc.args,
+              status: 'error',
+              perm: route.perm,
+              result: evalPerm.reason || 'Blocked by permission policy.',
             }
-
-            if (permMode === 'Restricted') {
-              const deniedCall: ToolCallRecord = {
-                id: uid(),
-                server: route.server,
-                tool: route.tool,
-                args: tc.args,
-                status: 'error',
-                perm: 'write',
-                result: 'Permission mode is Restricted; write tools are disabled.',
-              }
-              const msg: ChatMessage = { id: uid(), kind: 'tool', call: deniedCall, createdAt: new Date().toISOString() }
-              session.messages.push(msg)
-              emit({ type: 'message_add', message: msg })
-              continue
-            }
-
-            const key = `${route.server}.${route.tool}`
-            const risk = classifyRisk(route.server, route.tool, tc.args)
-            const autoAllowed =
-              permMode === 'Allow approved' &&
-              risk !== 'critical' &&
-              session.sessionApprovedTools.includes(key)
-
-            if (!autoAllowed) {
-              return this.pauseForApproval({
-                project,
-                session,
-                server: route.server,
-                tool: route.tool,
-                args: tc.args,
-                modelId: model.id,
-                mode,
-                permMode,
-                emit,
-              })
-            }
-
+            const msg: ChatMessage = { id: uid(), kind: 'tool', call: deniedCall, createdAt: new Date().toISOString() }
+            session.messages.push(msg)
             this.sessions.appendAudit(project, {
               actor: `Aidly AI · ${session.id}`,
-              action: `Auto-run ${key}`,
+              action: `Blocked ${route.server}.${route.tool}`,
               target: project.id,
-              tool: key,
-              risk,
+              tool: `${route.server}.${route.tool}`,
+              risk: evalPerm.risk,
+              decision: 'deny',
+            })
+            emit({ type: 'message_add', message: msg })
+            continue
+          }
+
+          if (evalPerm.decision === 'ask') {
+            return this.pauseForApproval({
+              project,
+              session,
+              server: route.server,
+              tool: route.tool,
+              args: tc.args,
+              modelId: model.id,
+              mode,
+              permMode,
+              emit,
+            })
+          }
+
+          if (route.perm === 'write') {
+            this.sessions.appendAudit(project, {
+              actor: `Aidly AI · ${session.id}`,
+              action: `Auto-run ${route.server}.${route.tool}`,
+              target: project.id,
+              tool: `${route.server}.${route.tool}`,
+              risk: evalPerm.risk,
               decision: 'auto',
             })
           }

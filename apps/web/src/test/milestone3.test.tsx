@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { draftFromText, insert, make, move, countActions } from '../screens/automations/flow'
-import { INSTRUCTION_LAYERS, detectConflicts } from '../memory'
+import { detectConflicts } from '../memory'
+import { TEST_INSTRUCTION_LAYERS } from './fixtures'
 import { navTo, renderApp, sidebar } from './utils'
 
 describe('workflow engine', () => {
@@ -28,9 +29,9 @@ describe('workflow engine', () => {
 
 describe('instruction conflicts', () => {
   it('flags a lower layer rule overridden by a higher "never" rule', () => {
-    const c = detectConflicts(INSTRUCTION_LAYERS)
+    const c = detectConflicts(TEST_INSTRUCTION_LAYERS)
     expect(c).toHaveLength(1)
-    expect(c[0]).toMatchObject({ subject: 'npm', winner: { layer: 'Project · PrideERP' }, loser: { layer: 'Global' } })
+    expect(c[0]).toMatchObject({ subject: 'npm', winner: { layer: 'Project · aidly-workbench' }, loser: { layer: 'Global' } })
   })
 })
 
@@ -104,7 +105,7 @@ describe('memory & instructions', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Context Inspector' }))
     fireEvent.click(screen.getByRole('button', { name: 'Trace to source' }))
     expect(screen.getByRole('heading', { name: 'Instructions & Rules', level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Project · PrideERP instructions' })).toHaveValue(INSTRUCTION_LAYERS[1].body)
+    expect(screen.getByRole('textbox', { name: 'Project · aidly-workbench instructions' })).toHaveValue(TEST_INSTRUCTION_LAYERS[1].body)
   })
 
   it('resolving a conflict in the editor clears the warning', () => {
@@ -112,7 +113,7 @@ describe('memory & instructions', () => {
     expect(screen.getByText('1 conflict')).toBeInTheDocument()
     act(() => screen.getByRole('button', { name: /Global/ }).click())
     const editor = screen.getByRole('textbox', { name: 'Global instructions' })
-    fireEvent.change(editor, { target: { value: INSTRUCTION_LAYERS[0].body.replace('- Use npm for installs.', '') } })
+    fireEvent.change(editor, { target: { value: TEST_INSTRUCTION_LAYERS[0].body.replace('- Use npm for installs.', '') } })
     expect(screen.getByText('No conflicts')).toBeInTheDocument()
   })
 
@@ -129,7 +130,7 @@ describe('memory & instructions', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'New memory entry' }), { target: { value: 'Invoices are immutable once sent' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(screen.getByText('Invoices are immutable once sent')).toBeInTheDocument()
-    expect(screen.getByText('mem://prj-pride')).toBeInTheDocument()
+    expect(screen.getByText('mem://personal/prj-main')).toBeInTheDocument()
   })
 })
 

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   AlertOctagon, Bot, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Layers, Loader2, OctagonX, RotateCw, Shield, Wrench, XCircle,
 } from 'lucide-react'
-import { AGENT_TREE, fmt, type Agent } from '../../data'
+import { fmt, type Agent } from '../../data'
 import { useStore } from '../../store'
 import { Badge, Button, cx, Progress } from '../../ui'
 import type { ExecState, ToolCall } from './types'
@@ -72,11 +72,12 @@ function AgentRow({ a, depth = 0 }: { a: Agent; depth?: number }) {
 
 export function AgentsCard() {
   const s = useStore()
+  const children = s.testSeed?.agentTree?.children ?? []
   return (
     <div className="my-2 rounded-xl border border-line bg-surface">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <Bot className="size-4 text-action-fg" />
-        <span className="text-[12.5px] font-medium">Spawned 3 child agents</span>
+        <span className="text-[12.5px] font-medium">Child agents ({children.length})</span>
         <span className="text-[11.5px] text-muted">· independent sessions, results summarized to parent</span>
         <div className="flex-1" />
         <Button size="sm" variant="ghost" onClick={() => s.setRoute('working')}>
@@ -84,9 +85,11 @@ export function AgentsCard() {
         </Button>
       </div>
       <div className="px-3 py-1.5">
-        {AGENT_TREE.children!.map((c) => (
-          <AgentRow key={c.id} a={c} />
-        ))}
+        {children.length === 0 ? (
+          <div className="py-2 text-[12px] text-muted">No active child agents recorded.</div>
+        ) : (
+          children.map((c) => <AgentRow key={c.id} a={c} />)
+        )}
       </div>
     </div>
   )
@@ -151,14 +154,14 @@ export function StateTail({ state, onRetry }: { state: ExecState; onRetry: () =>
         <div className="skeleton h-3 w-[70%]" />
       </div>
     )
-  if (state === 'tool') return <ToolCard defaultOpen call={{ server: 'github', tool: 'search_issues', args: { repo: 'pride/erp', query: 'reconcile' }, status: 'running', perm: 'read' }} />
+  if (state === 'tool') return <ToolCard defaultOpen call={{ server: 'agent-workspace', tool: 'get_active_project', args: { scope: 'active' }, status: 'running', perm: 'read' }} />
   if (state === 'agents') return <AgentsCard />
   if (state === 'compaction')
     return (
       <div className="my-3 rounded-xl border border-accent/30 bg-accent/[0.05] p-3">
         <div className="flex items-center gap-2 text-[12.5px] font-medium">
           <Loader2 className="size-3.5 animate-spin text-accent-fg" /> Compacting history
-          <span className="font-normal text-muted">· 38 messages → level-2 summary</span>
+          <span className="font-normal text-muted">· building summary tree</span>
         </div>
         <Progress value={62} tone="accent" className="mt-2.5" />
         <div className="mt-1.5 text-[11.5px] text-muted">Originals stay retrievable from the summary tree.</div>
@@ -168,7 +171,7 @@ export function StateTail({ state, onRetry }: { state: ExecState; onRetry: () =>
     return (
       <div className="my-3 flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-[12.5px]">
         <OctagonX className="size-4 text-muted" />
-        <span className="flex-1">Generation stopped by you. Partial response kept · 412 output tokens billed.</span>
+        <span className="flex-1">Generation stopped by you. Partial response kept.</span>
         <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={onRetry}>
           Continue
         </Button>
@@ -179,8 +182,8 @@ export function StateTail({ state, onRetry }: { state: ExecState; onRetry: () =>
       <div className="my-3 flex items-start gap-2.5 rounded-xl border border-danger/40 bg-danger/[0.06] px-3 py-2.5 text-[12.5px]">
         <AlertOctagon className="mt-0.5 size-4 text-danger-fg" />
         <div className="flex-1">
-          <div className="font-medium text-danger-fg">Request failed · 529 Overloaded</div>
-          <div className="mt-0.5 text-muted">No tokens billed. Your message and context are preserved — retry or switch model.</div>
+          <div className="font-medium text-danger-fg">Request failed</div>
+          <div className="mt-0.5 text-muted">Your message and context are preserved — retry or switch model.</div>
         </div>
         <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={onRetry}>
           Retry
@@ -190,7 +193,7 @@ export function StateTail({ state, onRetry }: { state: ExecState; onRetry: () =>
   if (state === 'completed')
     return (
       <div className="my-3 flex items-center gap-2 text-[11.5px] text-muted">
-        <CheckCircle2 className="size-3.5 text-success-fg" /> Turn completed · 4.2s · 3,180 tokens · verified by 214 tests
+        <CheckCircle2 className="size-3.5 text-success-fg" /> Turn completed
       </div>
     )
   return null

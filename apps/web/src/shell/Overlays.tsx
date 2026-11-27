@@ -284,7 +284,7 @@ export function ApprovalDialog() {
 
 function riskText(a: LiveApproval) {
   if (a.tool === 'terminal.exec' && /migrate/.test(a.command))
-    return 'Applies schema changes to the invoices table. Existing primary keys will be rewritten; this cannot be undone without a backup restore.'
+    return 'Applies schema migrations or destructive database operations that cannot be undone without a backup restore.'
   if (/rm -rf/.test(a.command))
     return 'Permanently deletes files outside version control. They cannot be recovered from Git.'
   if (a.tool === 'git.push')

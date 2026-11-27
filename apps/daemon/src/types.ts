@@ -61,6 +61,8 @@ export interface ProjectSummary {
 export interface SecretStoreAdapter {
   loadKeys: () => Partial<Record<ProviderId, string>>
   saveKeys: (keys: Partial<Record<ProviderId, string>>) => void
+  loadSecrets?: () => Record<string, string>
+  saveSecrets?: (secrets: Record<string, string>) => void
 }
 
 export interface RepoSummary {
@@ -274,12 +276,129 @@ export interface AuditEntry {
   projectId: string
 }
 
+export type ResourceCategory =
+  | 'file_read'
+  | 'file_write'
+  | 'terminal'
+  | 'git'
+  | 'database'
+  | 'network'
+  | 'browser'
+  | 'mcp'
+  | 'deployment'
+  | 'destructive'
+
+export type PermLevel = 'allow' | 'ask' | 'deny'
+export type CategoryMatrix = Record<ResourceCategory, PermLevel>
+
+export interface PermissionsPolicy {
+  permMode: PermMode
+  matrices: Record<string, CategoryMatrix>
+}
+
+export interface RoleModelConfig {
+  chat: string
+  agent: string
+  child: string
+  compaction: string
+}
+
+export interface AppSettings {
+  workspaceName: string
+  language: string
+  restoreLastSession: boolean
+  sendCrashReports: boolean
+  theme: 'dark' | 'light' | 'system'
+  density: 'comfortable' | 'compact'
+  sidebarCollapsed: boolean
+  showTokenWidget: boolean
+  reduceMotion: boolean
+  ollamaBaseUrl: string
+  roleModels: RoleModelConfig
+  agentDefaults: {
+    defaultMode: AgentMode
+    maxParallelChildren: number
+    defaultTaskBudget: string
+    compactionThreshold: string
+    requireVerifyChild: boolean
+  }
+  mcpDefaults: {
+    newToolDefault: 'disabled' | 'read_only'
+    toolTimeoutSec: number
+    autoReconnectFailed: boolean
+    logFullArgs: boolean
+  }
+  skillsDefaults: {
+    installScope: 'global' | 'project'
+    allowCommunity: boolean
+    validateBeforeSave: boolean
+  }
+  notifications: {
+    onApproval: boolean
+    onTaskComplete: boolean
+    onFailure: boolean
+    onBudget80: boolean
+    weeklySummary: boolean
+  }
+  backup: {
+    nightlyEnabled: boolean
+    retentionDays: number
+    logRetention: string
+  }
+}
+
+export interface StorageStats {
+  dataDir: string
+  backupDir: string
+  items: Array<{ label: string; bytes: number; path: string }>
+  totalBytes: number
+  clearableCacheBytes: number
+}
+
+export interface SkillItem {
+  id: string
+  name: string
+  cat: string
+  desc: string
+  scope: 'global' | 'project'
+  project?: string
+  path: string
+  body: string
+  enabled: boolean
+}
+
 export interface McpToolInfo {
   name: string
   perm: 'read' | 'write'
   desc: string
   args: Record<string, unknown>
   inputSchema?: Record<string, unknown>
+  enabled?: boolean
+  permOverride?: PermLevel
+  calls?: number
+  errors?: number
+  p50Ms?: number
+}
+
+export interface McpHistoryEntry {
+  ts: string
+  tool: string
+  status: 'ok' | 'error' | 'denied'
+  ms: number
+  actor: string
+}
+
+export interface McpCustomServerConfig {
+  id: string
+  name: string
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  envKeys?: string[]
+  url?: string
+  headerKeys?: string[]
+  enabled: boolean
+  allowedProjects?: string[]
 }
 
 export interface McpServerSummary {
@@ -290,4 +409,14 @@ export interface McpServerSummary {
   latency: number
   tools: McpToolInfo[]
   note?: string
+  builtIn?: boolean
+  command?: string
+  args?: string[]
+  url?: string
+  envKeys?: string[]
+  headerKeys?: string[]
+  protocolVersion?: string
+  uptimeMs?: number
+  history?: McpHistoryEntry[]
+  logs?: string[]
 }

@@ -75,14 +75,14 @@ export function Sidebar() {
     s.activeLiveProject?.verification.activeGitName &&
     s.activeLiveProject.verification.activeGitName !== 'UNSET'
       ? s.activeLiveProject.verification.activeGitName
-      : 'Asibul Hasan'
+      : 'Developer'
 
   const initials = userName
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((w) => w[0]?.toUpperCase())
-    .join('') || 'AH'
+    .join('') || 'DV'
 
   return (
     <aside
@@ -236,6 +236,17 @@ export function Sidebar() {
               <div className="px-2 py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">
                 Workbench projects
               </div>
+              {s.projects.length === 0 && (
+                <button
+                  onClick={() => {
+                    s.setRoute('projects')
+                    setProjOpen(false)
+                  }}
+                  className="w-full rounded-lg px-2 py-2 text-left text-[12px] text-muted hover:bg-hover hover:text-fg"
+                >
+                  No projects registered yet — open Projects
+                </button>
+              )}
               {s.projects.map((p) => (
                 <button
                   key={p.id}

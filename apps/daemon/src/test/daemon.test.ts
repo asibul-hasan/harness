@@ -466,4 +466,201 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(compData.session.compactions).toHaveLength(1)
     expect(compData.session.messages[0].kind).toBe('compaction')
   }, 35000)
+
+  it('Phase 4 APIs enforce permission policy lock, settings/storage/backup, custom MCP lifecycle, and project skills', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-data-p4-'))
+    const projDir = makeTempProject({
+      id: 'p4-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/p4-proj.git',
+    })
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(projDir, { recursive: true, force: true }))
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      ollamaBaseUrl: 'http://127.0.0.1:9',
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'p4-proj' }),
+    })
+
+    // 1. Permission Policy safety lock coerces destructive/deployment 'allow' -> 'ask' & blocks denied writes
+    const permPutRes = await fetch(`${baseUrl}/api/workbench/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        permMode: 'Custom',
+        projectId: 'p4-proj',
+        matrix: {
+          file_read: 'allow',
+          file_write: 'deny',
+          destructive: 'allow',
+          deployment: 'allow',
+        },
+      }),
+    })
+    expect(permPutRes.status).toBe(200)
+    const permPutData = (await permPutRes.json()) as any
+    expect(permPutData.permissions.permMode).toBe('Custom')
+    expect(permPutData.permissions.matrices['p4-proj'].destructive).toBe('ask')
+    expect(permPutData.permissions.matrices['p4-proj'].deployment).toBe('ask')
+    expect(permPutData.permissions.matrices['p4-proj'].file_write).toBe('deny')
+
+    const deniedWriteRes = await fetch(`${baseUrl}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: 'workspace',
+        tool: 'write_file',
+        args: { path: 'blocked.txt', content: 'nope' },
+        permMode: 'Custom',
+      }),
+    })
+    const deniedWriteSse = await deniedWriteRes.text()
+    expect(deniedWriteSse).toContain("Permission policy denies 'file_write' operations")
+    expect(fs.existsSync(path.join(projDir, 'blocked.txt'))).toBe(false)
+
+    // 2. Settings persistence, real storage telemetry, cache clearing, and credential-free backup
+    const setPutRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceName: 'Phase 4 Lab',
+        roleModels: { chat: 'gpt-5', agent: 'claude-sonnet' },
+      }),
+    })
+    expect(setPutRes.status).toBe(200)
+    const setPutData = (await setPutRes.json()) as any
+    expect(setPutData.settings.workspaceName).toBe('Phase 4 Lab')
+    expect(setPutData.settings.roleModels.agent).toBe('claude-sonnet')
+
+    fs.mkdirSync(path.join(dataDir, 'cache'), { recursive: true })
+    fs.writeFileSync(path.join(dataDir, 'cache', 'stale.tmp'), 'cached-bytes-0123456789', 'utf-8')
+    const storRes = await fetch(`${baseUrl}/api/workbench/storage`)
+    const storData = (await storRes.json()) as any
+    expect(storData.storage.clearableCacheBytes).toBeGreaterThan(0)
+
+    const clearRes = await fetch(`${baseUrl}/api/settings/clear-cache`, { method: 'POST' })
+    const clearData = (await clearRes.json()) as any
+    expect(clearData.freedBytes).toBeGreaterThan(0)
+    expect(clearData.storage.clearableCacheBytes).toBe(0)
+
+    const backupRes = await fetch(`${baseUrl}/api/settings/backup`, { method: 'POST' })
+    const backupData = (await backupRes.json()) as any
+    expect(backupData.file).toMatch(/^aidly-backup-.*\.json$/)
+    const backupJson = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', backupData.file), 'utf-8'))
+    expect(backupJson.credentials).toBe('excluded')
+    expect(backupJson.settings.workspaceName).toBe('Phase 4 Lab')
+
+    // 3. Provider key save + delete lifecycle (never leaks key)
+    const saveKeyRes = await fetch(`${baseUrl}/api/providers/openai/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-test-1234567890abcd' }),
+    })
+    expect(saveKeyRes.status).toBe(200)
+    const savedProv = ((await saveKeyRes.json()) as any).providers.find((p: any) => p.id === 'openai')
+    expect(savedProv.keyHint).toBe('abcd')
+    expect(savedProv.status).toBe('ready')
+
+    const delKeyRes = await fetch(`${baseUrl}/api/providers/openai/key`, { method: 'DELETE' })
+    expect(delKeyRes.status).toBe(200)
+    const clearedProv = ((await delKeyRes.json()) as any).providers.find((p: any) => p.id === 'openai')
+    expect(clearedProv.keyHint).toBeNull()
+    expect(clearedProv.status).toBe('not_configured')
+
+    // 4. Custom stdio MCP server test -> add -> disable tool -> block call -> remove
+    const mcpEntry = path.join(WORKBENCH_ROOT, 'mcp', 'dist', 'index.js')
+    const testMcpRes = await fetch(`${baseUrl}/api/mcp/servers/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Custom Studio MCP',
+        transport: 'stdio',
+        command: `"${process.execPath}"`,
+        args: [mcpEntry],
+        env: { SAMPLE_SECRET: 'super-secret-token' },
+      }),
+    })
+    const testMcpData = (await testMcpRes.json()) as any
+    expect(testMcpData.ok).toBe(true)
+    expect(testMcpData.tools.some((t: any) => t.name === 'get_active_project')).toBe(true)
+
+    const addMcpRes = await fetch(`${baseUrl}/api/mcp/servers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Custom Studio MCP',
+        transport: 'stdio',
+        command: `"${process.execPath}"`,
+        args: [mcpEntry],
+        env: { SAMPLE_SECRET: 'super-secret-token' },
+      }),
+    })
+    expect(addMcpRes.status).toBe(201)
+    const addMcpData = (await addMcpRes.json()) as any
+    const customSrv = addMcpData.mcpServers.find((s: any) => s.id === 'custom-studio-mcp')
+    expect(customSrv).toBeTruthy()
+    expect(customSrv.status).toBe('connected')
+    expect(customSrv.envKeys).toEqual(['SAMPLE_SECRET'])
+
+    const disableToolRes = await fetch(
+      `${baseUrl}/api/mcp/servers/custom-studio-mcp/tools/get_active_project`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      }
+    )
+    expect(disableToolRes.status).toBe(200)
+
+    const blockedToolRes = await fetch(`${baseUrl}/api/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: 'custom-studio-mcp',
+        tool: 'get_active_project',
+        args: {},
+        permMode: 'Ask every time',
+      }),
+    })
+    const blockedToolSse = await blockedToolRes.text()
+    expect(blockedToolSse).toContain('disabled in MCP Center')
+
+    const remMcpRes = await fetch(`${baseUrl}/api/mcp/servers/custom-studio-mcp`, { method: 'DELETE' })
+    expect(remMcpRes.status).toBe(200)
+    const remMcpData = (await remMcpRes.json()) as any
+    expect(remMcpData.mcpServers.some((s: any) => s.id === 'custom-studio-mcp')).toBe(false)
+
+    // 5. Project-scoped Skill save & list
+    const saveSkillRes = await fetch(`${baseUrl}/api/workbench/skills`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'phase4-check',
+        scope: 'project',
+        body: '---\nname: phase4-check\ndescription: Verify Phase 4 workflow.\n---\n\n# phase4-check\n\n### When to use\n- Testing\n',
+      }),
+    })
+    expect(saveSkillRes.status).toBe(201)
+    const skillsData = (await saveSkillRes.json()) as any
+    expect(skillsData.skills.some((k: any) => k.id === 'project:phase4-check')).toBe(true)
+    expect(fs.existsSync(path.join(projDir, '.agent', 'skills', 'phase4-check', 'SKILL.md'))).toBe(true)
+  }, 35000)
 })

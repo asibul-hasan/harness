@@ -13,7 +13,6 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { SKILLS } from '../../data'
 import type { LiveMcpServer, LiveMcpTool } from '../../lib/api'
 import { useStore } from '../../store'
 import { Badge, Button, cx, IconButton, Kbd } from '../../ui'
@@ -173,10 +172,7 @@ export function Composer({
     setFiles([])
   }
 
-  const mentionFiles =
-    s.daemonConnected && s.projectFiles.length > 0
-      ? s.projectFiles.slice(0, 8)
-      : ['src/ledger/reconcile.ts', 'src/ledger/index.ts', 'db/schema.prisma']
+  const mentionFiles = s.projectFiles.slice(0, 8)
 
   return (
     <div
@@ -234,17 +230,7 @@ export function Composer({
       <div className="flex items-center gap-0.5 px-2 pb-2">
         <IconButton
           label="Attach files"
-          onClick={() => {
-            if (s.daemonConnected) {
-              fileInputRef.current?.click()
-            } else {
-              setFiles((f) =>
-                [...f, ['ledger-spec.pdf', 'schema.prisma', 'screenshot.png'][f.length % 3]].filter(
-                  (v, i, a) => a.indexOf(v) === i
-                )
-              )
-            }
-          }}
+          onClick={() => fileInputRef.current?.click()}
         >
           <Paperclip />
         </IconButton>
@@ -286,16 +272,25 @@ export function Composer({
               <div className="px-2.5 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">
                 Invoke a skill
               </div>
-              {SKILLS.map((k) => (
+              {s.liveSkills.length === 0 ? (
                 <button
-                  key={k.name}
-                  onClick={() => (insert('/' + k.name), close())}
-                  className="flex w-full flex-col rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                  onClick={() => (s.setRoute('skills'), close())}
+                  className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-[12px] text-muted hover:bg-hover hover:text-fg"
                 >
-                  <span className="font-mono text-[12.5px]">/{k.name}</span>
-                  <span className="text-[11.5px] text-muted">{k.desc}</span>
+                  Open Skills to browse or create skills
                 </button>
-              ))}
+              ) : (
+                s.liveSkills.map((k) => (
+                  <button
+                    key={k.id}
+                    onClick={() => (insert('/' + k.name), close())}
+                    className="flex w-full flex-col rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                  >
+                    <span className="font-mono text-[12.5px]">/{k.name}</span>
+                    <span className="text-[11.5px] text-muted">{k.desc}</span>
+                  </button>
+                ))
+              )}
             </>
           )}
         </Popover>

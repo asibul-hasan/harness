@@ -39,7 +39,7 @@ describe('application shell', () => {
   it('sidebar badges reflect live state', () => {
     renderApp('overview')
     expect(sidebar().getByRole('button', { name: /Permissions, 2 pending/ })).toBeInTheDocument()
-    expect(sidebar().getByRole('button', { name: /Working, 3 active/ })).toBeInTheDocument()
+    expect(sidebar().getByRole('button', { name: /Working, 2 active/ })).toBeInTheDocument()
   })
 
   it('every visible button has an accessible name on every built screen', () => {

@@ -58,7 +58,7 @@ function Pill({
 export function Header() {
   const s = useStore()
   const showInspectorToggle = s.route === 'chat'
-  const chatTitle = s.activeSession?.title || 'Ledger reconciliation endpoint'
+  const chatTitle = s.activeSession?.title || s.sessionsForUi[0]?.title || 'New session'
 
   return (
     <header className="relative z-40 flex h-15 shrink-0 items-center gap-3 border-b border-line bg-bg/80 px-4 backdrop-blur">
@@ -195,12 +195,6 @@ export function Header() {
                   <div className="truncate text-[11px] text-muted">{a.agent}</div>
                 </MenuItem>
               ))}
-              {!s.daemonConnected && (
-                <MenuItem icon={<Bell />} onClick={() => (s.setRoute('working'), close())}>
-                  <div className="text-[12.5px]">TSK-211 deploy preview failed</div>
-                  <div className="text-[11px] text-muted">atlas-site · 3 min ago</div>
-                </MenuItem>
-              )}
             </>
           )}
         </Popover>

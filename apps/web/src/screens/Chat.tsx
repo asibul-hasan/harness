@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
-import { APPROVALS, fmt } from '../data'
+import { fmt } from '../data'
 import { api, type StreamEvent } from '../lib/api'
 import { useStore, type Decision } from '../store'
 import { Badge, Button, cx, Kbd } from '../ui'
@@ -25,82 +25,12 @@ import { Composer } from './chat/Composer'
 import { Markdown } from './chat/Markdown'
 import { STATE_META, type ExecState, type Msg, type ToolCall } from './chat/types'
 
-const INITIAL: Msg[] = [
-  { id: 'c0', kind: 'compaction', summarized: 38, saved: 61_400 },
-  {
-    id: 'm1',
-    kind: 'user',
-    text: 'Add a reconciliation endpoint to the ledger module. It should match bank statement lines to invoices and flag anything unmatched. Follow the spec I attached.',
-    files: ['ledger-spec.pdf'],
-  },
-  {
-    id: 'm2',
-    kind: 'assistant',
-    model: 'GPT-5',
-    tokens: 1_240,
-    text: `I'll scope this to **PrideERP** on \`feat/invoice-ledger\`. Plan:
-
-1. Recon the existing ledger module and open issues
-2. Spawn a **Build** child for the endpoint and a **Verify** child for tests
-3. Push the branch once tests pass — that step needs your approval`,
-  },
-  {
-    id: 't1',
-    kind: 'tool',
-    call: {
-      server: 'filesystem',
-      tool: 'read_file',
-      args: { path: 'src/ledger/index.ts' },
-      status: 'done',
-      ms: 6,
-      perm: 'read',
-      result: "export { postEntry } from './post'\nexport { balance } from './balance'\n// 214 lines · no reconcile module yet",
-    },
-  },
-  {
-    id: 't2',
-    kind: 'tool',
-    call: {
-      server: 'github',
-      tool: 'search_issues',
-      args: { repo: 'pride/erp', query: 'is:open label:ledger' },
-      status: 'done',
-      ms: 182,
-      perm: 'read',
-      result: '#482  Reconcile bank lines (open)\n#477  Tolerance for FX rounding (open)\n2 results',
-    },
-  },
-  { id: 'ag', kind: 'agents' },
-  {
-    id: 'm3',
-    kind: 'assistant',
-    model: 'GPT-5',
-    tokens: 1_940,
-    text: `Build finished the handler. Matching uses amount + reference with a configurable FX tolerance (closes #477):
-
-\`\`\`ts
-// src/ledger/reconcile.ts
-export async function reconcile(lines: BankLine[], opts = { tolerance: 0.01 }) {
-  const open = await invoices.findOpen()
-  const matched = lines.map((l) => ({ line: l, invoice: match(l, open, opts.tolerance) }))
-  return {
-    matched: matched.filter((m) => m.invoice),
-    unmatched: matched.filter((m) => !m.invoice).map((m) => m.line),
-  }
-}
-\`\`\`
-
-Verify ran **214 tests, all passing**. Ready to push \`feat/invoice-ledger\`.`,
-  },
-  { id: 'ap', kind: 'approval', approvalId: 'APR-30' },
-]
-
 const uid = () => Math.random().toString(36).slice(2, 9)
 
 function Avatar({ kind }: { kind: 'user' | 'assistant' }) {
   return kind === 'user' ? (
     <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-action to-accent text-[11px] font-semibold text-white">
-      AH
+      YO
     </div>
   ) : (
     <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-[#111827]">
@@ -119,8 +49,8 @@ function repoSlug(remote: string): string {
 
 export function Chat() {
   const s = useStore()
-  const [mockMsgs, setMockMsgs] = useState<Msg[]>(INITIAL)
-  const [mockState, setMockState] = useState<ExecState>('approval')
+  const [mockMsgs, setMockMsgs] = useState<Msg[]>(() => s.testSeed?.initialChatMsgs ?? [])
+  const [mockState, setMockState] = useState<ExecState>(() => s.testSeed?.initialChatState ?? 'idle')
   const [liveMsgs, setLiveMsgs] = useState<Msg[]>([])
   const [liveState, setLiveState] = useState<ExecState>('idle')
   const [streamErr, setStreamErr] = useState<string | null>(null)
@@ -294,7 +224,17 @@ export function Chat() {
         )
       )
       if (risky) {
-        const approvalId = s.requestApproval(APPROVALS.find((a) => a.id === 'APR-31')!)
+        const template = s.testSeed?.approvals?.find((a) => a.risk === 'critical') ?? {
+          id: 'APR-RISK',
+          action: 'Run database migration',
+          target: s.project.id || 'workspace',
+          tool: 'terminal.exec',
+          project: s.project.name,
+          risk: 'critical' as const,
+          command: 'migrate',
+          agent: 'Agent',
+        }
+        const approvalId = s.requestApproval(template)
         setMockMsgs((m) => [...m, { id: uid(), kind: 'approval', approvalId }])
         setMockState('approval')
       } else replyMock(text)
@@ -310,7 +250,7 @@ For "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}", here's what I'd do n
 
 - Read the touched files and current test coverage
 - Make the smallest change that satisfies the request
-- Run the Verify child before anything is written to the remote`
+- Verify before anything is written to the remote`
       setMockMsgs((m) => [...m, { id: uid(), kind: 'assistant', model: s.model.label, tokens: 420, text: body }])
       s.addUsage({ output: 420, reasoning: 180, context: 420 })
       setMockState('completed')
@@ -319,7 +259,11 @@ For "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}", here's what I'd do n
 
   const send = async (text: string, files: string[]) => {
     if (!s.daemonConnected) {
-      sendMock(text, files)
+      if (s.testSeed?.simulateOfflineChat) {
+        sendMock(text, files)
+      } else {
+        setStreamErr('Aidly AI local daemon is not connected. Verify background daemon or configure a provider in Settings.')
+      }
       return
     }
     pinned.current = true
@@ -590,7 +534,7 @@ For "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}", here's what I'd do n
         className="min-h-0 flex-1 overflow-y-auto"
       >
         <div className="mx-auto max-w-[760px] px-6 pt-4 pb-8">
-          {s.daemonConnected && msgs.length === 0 && (
+          {msgs.length === 0 && (
             <div className="animate-forge-in my-10 rounded-2xl border border-line bg-surface p-6">
               <div className="flex items-center gap-2.5">
                 <div className="flex size-8 items-center justify-center rounded-lg bg-accent text-[#111827]">
@@ -603,9 +547,11 @@ For "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}", here's what I'd do n
                   </p>
                 </div>
                 <div className="flex-1" />
-                <Badge tone={verification?.passed ? 'success' : 'danger'}>
-                  {verification?.passed ? '8-pt Verified' : 'Boundary Warning'}
-                </Badge>
+                {verification && (
+                  <Badge tone={verification.passed ? 'success' : 'danger'}>
+                    {verification.passed ? '8-pt Verified' : 'Boundary Warning'}
+                  </Badge>
+                )}
               </div>
               <p className="mt-3 text-[13px] leading-relaxed text-muted">
                 Connected directly to <span className="font-mono text-fg">@workbench/agent-workspace-mcp</span> and your

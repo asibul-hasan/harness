@@ -82,11 +82,112 @@ export interface LiveProvider {
   note?: string
 }
 
+export type PermLevel = 'allow' | 'ask' | 'deny'
+export type ResourceCategory =
+  | 'file_read'
+  | 'file_write'
+  | 'terminal'
+  | 'git'
+  | 'database'
+  | 'network'
+  | 'browser'
+  | 'mcp'
+  | 'deployment'
+  | 'destructive'
+
+export interface PermissionsPolicy {
+  permMode: PermMode
+  matrices: Record<string, Record<ResourceCategory, PermLevel>>
+}
+
+export interface AppSettings {
+  workspaceName: string
+  language: string
+  restoreLastSession: boolean
+  sendCrashReports: boolean
+  theme: 'dark' | 'light' | 'system'
+  density: 'comfortable' | 'compact'
+  sidebarCollapsed: boolean
+  showTokenWidget: boolean
+  reduceMotion: boolean
+  ollamaBaseUrl: string
+  roleModels: {
+    chat: string
+    agent: string
+    child: string
+    compaction: string
+  }
+  agentDefaults: {
+    defaultMode: AgentMode
+    maxParallelChildren: number
+    defaultTaskBudget: string
+    compactionThreshold: string
+    requireVerifyChild: boolean
+  }
+  mcpDefaults: {
+    newToolDefault: 'disabled' | 'read_only'
+    toolTimeoutSec: number
+    autoReconnectFailed: boolean
+    logFullArgs: boolean
+  }
+  skillsDefaults: {
+    installScope: 'global' | 'project'
+    allowCommunity: boolean
+    validateBeforeSave: boolean
+  }
+  notifications: {
+    onApproval: boolean
+    onTaskComplete: boolean
+    onFailure: boolean
+    onBudget80: boolean
+    weeklySummary: boolean
+  }
+  backup: {
+    nightlyEnabled: boolean
+    retentionDays: number
+    logRetention: string
+  }
+}
+
+export interface StorageStats {
+  dataDir: string
+  backupDir: string
+  items: Array<{ label: string; bytes: number; path: string }>
+  totalBytes: number
+  clearableCacheBytes: number
+}
+
+export interface LiveSkill {
+  id: string
+  name: string
+  cat: string
+  desc: string
+  scope: 'global' | 'project'
+  project?: string
+  path: string
+  body: string
+  enabled: boolean
+}
+
 export interface LiveMcpTool {
   name: string
   perm: 'read' | 'write'
   desc: string
   args: Record<string, unknown>
+  inputSchema?: Record<string, unknown>
+  enabled?: boolean
+  permOverride?: PermLevel
+  calls?: number
+  errors?: number
+  p50Ms?: number
+}
+
+export interface McpHistoryEntry {
+  ts: string
+  tool: string
+  status: 'ok' | 'error' | 'denied'
+  ms: number
+  actor: string
 }
 
 export interface LiveMcpServer {
@@ -97,6 +198,16 @@ export interface LiveMcpServer {
   latency: number
   tools: LiveMcpTool[]
   note?: string
+  builtIn?: boolean
+  command?: string
+  args?: string[]
+  url?: string
+  envKeys?: string[]
+  headerKeys?: string[]
+  protocolVersion?: string
+  uptimeMs?: number
+  history?: McpHistoryEntry[]
+  logs?: string[]
 }
 
 export interface LiveApproval extends Approval {
@@ -222,6 +333,10 @@ export interface WorkbenchBootstrap {
   memory: LiveMemoryBundle
   globalMemory: GlobalMemoryFile[]
   knowledge: KnowledgeDocItem[]
+  settings?: AppSettings
+  permissions?: PermissionsPolicy
+  storage?: StorageStats
+  skills?: LiveSkill[]
 }
 
 export type StreamEvent =
@@ -405,6 +520,101 @@ export const api = {
       `/api/providers/${providerId}/key`,
       { method: 'POST', body: JSON.stringify({ apiKey }) }
     ),
+  deleteProviderKey: (providerId: 'openai' | 'anthropic' | 'google') =>
+    jsonFetch<{ providers: LiveProvider[]; models: WorkbenchBootstrap['models'] }>(
+      `/api/providers/${providerId}/key`,
+      { method: 'DELETE' }
+    ),
+  testProvider: (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) =>
+    jsonFetch<{ ok: boolean; latencyMs: number; modelCount: number; message: string }>(
+      `/api/providers/${providerId}/test`,
+      { method: 'POST', body: JSON.stringify({ apiKey, endpoint }) }
+    ),
+  updatePermissions: (payload: {
+    permMode?: PermMode
+    projectId?: string
+    matrix?: Partial<Record<ResourceCategory, PermLevel>>
+  }) =>
+    jsonFetch<{ permissions: PermissionsPolicy }>('/api/workbench/permissions', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getSettings: () =>
+    jsonFetch<{ settings: AppSettings; storage: StorageStats }>('/api/settings'),
+  updateSettings: (patch: Record<string, unknown>) =>
+    jsonFetch<{ settings: AppSettings; providers: LiveProvider[]; models: WorkbenchBootstrap['models'] }>(
+      '/api/settings',
+      { method: 'PUT', body: JSON.stringify(patch) }
+    ),
+  importSettings: (payload: unknown) =>
+    jsonFetch<{
+      settings: AppSettings
+      permissions: PermissionsPolicy
+      providers: LiveProvider[]
+      models: WorkbenchBootstrap['models']
+    }>('/api/settings/import', { method: 'POST', body: JSON.stringify(payload) }),
+  clearCaches: () =>
+    jsonFetch<{ freedBytes: number; storage: StorageStats }>('/api/settings/clear-cache', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  createBackup: () =>
+    jsonFetch<{ file: string; path: string; createdAt: string; storage: StorageStats }>(
+      '/api/settings/backup',
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  listMcpServers: () => jsonFetch<{ mcpServers: LiveMcpServer[] }>('/api/mcp/servers'),
+  testMcpServer: (payload: {
+    name?: string
+    transport: 'stdio' | 'http'
+    command?: string
+    args?: string[]
+    env?: Record<string, string>
+    url?: string
+    headers?: Record<string, string>
+  }) =>
+    jsonFetch<{ ok: boolean; latencyMs: number; tools: LiveMcpTool[]; logs: string[]; error?: string }>(
+      '/api/mcp/servers/test',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  addMcpServer: (payload: {
+    name: string
+    transport: 'stdio' | 'http'
+    command?: string
+    args?: string[]
+    env?: Record<string, string>
+    url?: string
+    headers?: Record<string, string>
+  }) =>
+    jsonFetch<{ mcpServers: LiveMcpServer[] }>('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  reconnectMcpServer: (id: string) =>
+    jsonFetch<{ mcpServers: LiveMcpServer[] }>(`/api/mcp/servers/${encodeURIComponent(id)}/reconnect`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  removeMcpServer: (id: string) =>
+    jsonFetch<{ deleted: boolean; mcpServers: LiveMcpServer[] }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  updateMcpToolPref: (
+    serverId: string,
+    toolName: string,
+    patch: { enabled?: boolean; permOverride?: PermLevel }
+  ) =>
+    jsonFetch<{ mcpServers: LiveMcpServer[] }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolName)}`,
+      { method: 'PUT', body: JSON.stringify(patch) }
+    ),
+  getSkills: () => jsonFetch<{ skills: LiveSkill[] }>('/api/workbench/skills'),
+  saveSkill: (payload: { name: string; body: string; scope?: 'global' | 'project' }) =>
+    jsonFetch<{ skills: LiveSkill[] }>('/api/workbench/skills', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   queryMemory: (q = '', category?: string) => {
     const params = new URLSearchParams()
     if (q) params.set('q', q)

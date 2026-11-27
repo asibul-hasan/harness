@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowUp, Bell, Bot, Calendar, CheckCircle2, FileSearch, GitPullRequest, Hand, Plug, Plus, Sparkles, Split, Trash2, Wand2, Webhook, XCircle, Zap,
 } from 'lucide-react'
-import { MCP_SERVERS, MODELS, PROJECTS, type Automation, type FlowNode } from '../../data'
+import type { Automation, FlowNode } from '../../data'
 import { useStore } from '../../store'
 import { Badge, Button, cx, IconButton, SectionLabel, Switch } from '../../ui'
 import { ACTIONS, TRIGGERS, countActions, draftFromText, find, insert, make, move, remove, update, type Target } from './flow'
@@ -18,17 +18,18 @@ const Field = ({ label, children }: { label: string; children: ReactNode }) => (
   <label className="block"><span className="mb-1 block text-[11.5px] font-medium text-muted">{label}</span>{children}</label>
 )
 
-const OPTIONS: Record<string, string[]> = {
-  schedule: ['Every day at 02:00', 'Every hour', 'Mondays at 09:00', 'Weekdays at 18:00'],
-  github: ['pull_request.opened', 'pull_request.merged', 'push · main', 'issues.labeled · bug'],
-  skill: ['/code-review', '/dependency-audit', '/test-writer', '/release-notes', '/usage-report'],
-  mcp: MCP_SERVERS.flatMap((s) => s.tools.map((t) => `${s.id === 'fs' ? 'filesystem' : s.id}.${t.name}`)).concat('github.create_issue'),
-  notify: ['Desktop notification', 'Email', 'Slack · #eng'],
-  agent: MODELS.map((m) => `General agent · ${m.label}`).concat('Reviewer · Claude Sonnet 4.5'),
-}
-
 export function Builder({ initial, onCancel, onSave }: { initial?: Automation; onCancel: () => void; onSave: (a: Automation, enable: boolean) => void }) {
   const s = useStore()
+  const mcpToolNames = s.liveMcpServers.flatMap((sv) => sv.tools.map((t) => `${sv.id}.${t.name}`))
+  const optionsByType: Record<string, string[]> = {
+    schedule: ['Every day at 02:00', 'Every hour', 'Mondays at 09:00', 'Weekdays at 18:00'],
+    github: ['pull_request.opened', 'pull_request.merged', 'push · main', 'issues.labeled · bug'],
+    skill: ['/code-review', '/dependency-audit', '/test-writer', '/release-notes', '/usage-report'],
+    mcp: mcpToolNames.length > 0 ? mcpToolNames : ['agent-workspace.get_active_project', 'workspace.read_file'],
+    notify: ['Desktop notification', 'Email', 'Slack · #eng'],
+    agent: (s.models.length > 0 ? s.models : [s.model]).map((m) => `General agent · ${m.label}`),
+  }
+  const projectOptions = s.projects.length > 0 ? s.projects : [s.project]
   const [name, setName] = useState(initial?.name ?? '')
   const [project, setProject] = useState(initial?.project ?? s.project.name)
   const [nodes, setNodes] = useState<FlowNode[]>(initial?.nodes ?? [])
@@ -175,7 +176,7 @@ export function Builder({ initial, onCancel, onSave }: { initial?: Automation; o
             {ICON.condition}Conditional branch
           </button>
           <SectionLabel className="mt-4 mb-1.5 px-1">MCP tools</SectionLabel>
-          {OPTIONS.mcp.slice(0, 7).map((t) => (
+          {optionsByType.mcp.slice(0, 7).map((t) => (
             <button key={t} onClick={() => add(make('action', 'mcp', 'MCP tool', t))} className="mb-0.5 block w-full truncate rounded-lg px-2 py-1 text-left font-mono text-[11px] text-muted hover:bg-hover hover:text-fg">
               {t}
             </button>
@@ -186,7 +187,7 @@ export function Builder({ initial, onCancel, onSave }: { initial?: Automation; o
         <div className="flex min-h-0 flex-col">
           <form onSubmit={(e) => (e.preventDefault(), prompt.trim() && generate())} className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
             <Wand2 className="size-4 text-accent-fg" />
-            <input value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe it: “Every night audit dependencies in PrideERP and if critical, open an issue”" aria-label="Describe automation" className="h-8 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted" />
+            <input value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe it: “Every night audit dependencies and if critical, open an issue”" aria-label="Describe automation" className="h-8 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted" />
             <Button type="submit" size="sm" variant="secondary" disabled={!prompt.trim()}>Generate draft</Button>
           </form>
           <div className="min-h-0 flex-1 overflow-auto bg-[radial-gradient(var(--forge-line)_1px,transparent_1px)] [background-size:18px_18px] p-8">
@@ -215,10 +216,10 @@ export function Builder({ initial, onCancel, onSave }: { initial?: Automation; o
                 <Field label={selected.type === 'condition' ? 'Expression' : selected.type === 'file' ? 'Glob pattern' : 'Endpoint'}>
                   <input value={selected.detail} readOnly={selected.type === 'webhook'} onChange={(e) => setNodes((xs) => update(xs, selected.id, { detail: e.target.value }))} className={cx(inputCls, 'font-mono')} />
                 </Field>
-              ) : OPTIONS[selected.type] ? (
+              ) : optionsByType[selected.type] ? (
                 <Field label={selected.type === 'schedule' ? 'Schedule' : selected.type === 'github' ? 'Event' : selected.type === 'agent' ? 'Agent & model' : selected.type === 'notify' ? 'Channel' : selected.type === 'skill' ? 'Skill' : 'Tool'}>
                   <select value={selected.detail} onChange={(e) => setNodes((xs) => update(xs, selected.id, { detail: e.target.value }))} className={inputCls}>
-                    {[...new Set([selected.detail, ...OPTIONS[selected.type]])].map((o) => <option key={o}>{o}</option>)}
+                    {[...new Set([selected.detail, ...optionsByType[selected.type]])].map((o) => <option key={o}>{o}</option>)}
                   </select>
                 </Field>
               ) : (
@@ -234,7 +235,7 @@ export function Builder({ initial, onCancel, onSave }: { initial?: Automation; o
           <SectionLabel className="mt-5 mb-2">Execution settings</SectionLabel>
           <div className="space-y-3 rounded-xl border border-line bg-surface p-3">
             <Field label="Project scope">
-              <select value={project} onChange={(e) => setProject(e.target.value)} className={inputCls}>{PROJECTS.map((p) => <option key={p.id}>{p.name}</option>)}</select>
+              <select value={project} onChange={(e) => setProject(e.target.value)} className={inputCls}>{projectOptions.map((p) => <option key={p.id || p.name}>{p.name}</option>)}</select>
             </Field>
             <div className="grid grid-cols-2 gap-2">
               <Field label="Retry attempts">
@@ -255,7 +256,7 @@ export function Builder({ initial, onCancel, onSave }: { initial?: Automation; o
               <div><div className="font-medium">Write actions need approval</div><div className="text-[11.5px] text-muted">{writes} write step{writes === 1 ? '' : 's'} in this flow</div></div>
               <Switch checked={approval} onChange={setApproval} label="Write actions need approval" />
             </div>
-            <div className="text-[11.5px] text-muted">Runs as <span className="font-mono text-fg">{PROJECTS.find((p) => p.name === project)?.identity}</span> inside <span className="font-mono text-fg">{PROJECTS.find((p) => p.name === project)?.root}</span>. Destructive actions always ask.</div>
+            <div className="text-[11.5px] text-muted">Runs as <span className="font-mono text-fg">{projectOptions.find((p) => p.name === project)?.identity ?? s.project.identity}</span> inside <span className="font-mono text-fg">{projectOptions.find((p) => p.name === project)?.root ?? s.project.root}</span>. Destructive actions always ask.</div>
           </div>
         </div>
       </div>

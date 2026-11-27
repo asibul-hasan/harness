@@ -18,29 +18,10 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react'
-import { MCP_SERVERS, MODELS, PROJECTS, SESSIONS, TASKS, fmt, type Project } from '../data'
+import { fmt, type Project } from '../data'
 import { desktop, type LiveProject, type LiveRepo } from '../lib/api'
 import { useStore } from '../store'
 import { Badge, Button, Card, cx, Modal, SectionLabel, StatusBadge, Tabs } from '../ui'
-
-const OBSERVED: Record<string, { identity: string; remote: string }> = {
-  'prj-pride': { identity: 'dev@pride.io', remote: 'git@github.com:pride/erp.git' },
-  'prj-harness': { identity: 'me@personal.dev', remote: 'git@github.com:me/forge-harness.git' },
-  'prj-site': { identity: 'me@personal.dev', remote: 'git@github.com:atlas/site.git' },
-}
-
-const EXTRA: Record<string, { model: string; memory: string; memEntries: number; scope: string[]; profile: string }> = {
-  'prj-pride': { model: 'Claude Sonnet 4.5', memory: 'mem://prj-pride', memEntries: 148, scope: ['github', 'fs', 'postgres'], profile: 'work-pride' },
-  'prj-harness': { model: 'GPT-5', memory: 'mem://prj-harness', memEntries: 62, scope: ['github', 'fs'], profile: 'personal' },
-  'prj-site': { model: 'Gemini 2.5 Pro', memory: 'mem://prj-site', memEntries: 19, scope: ['github', 'fs', 'browser'], profile: 'work-atlas' },
-}
-
-export const REPOS = [
-  { project: 'prj-pride', name: 'pride/erp', path: '~/work/pride-erp', branch: 'feat/invoice-ledger', ahead: 3, behind: 0, dirty: 4, lang: 'TypeScript', last: '4 min ago' },
-  { project: 'prj-pride', name: 'pride/erp-mobile', path: '~/work/pride-erp-mobile', branch: 'main', ahead: 0, behind: 2, dirty: 0, lang: 'Kotlin', last: '3 d ago' },
-  { project: 'prj-harness', name: 'me/forge-harness', path: '~/oss/forge-harness', branch: 'main', ahead: 1, behind: 0, dirty: 0, lang: 'Rust', last: '2 h ago' },
-  { project: 'prj-site', name: 'atlas/site', path: '~/work/atlas-site', branch: 'main', ahead: 0, behind: 0, dirty: 1, lang: 'Astro', last: 'Yesterday' },
-]
 
 function isLiveProject(p: Project | LiveProject): p is LiveProject {
   return 'verification' in p
@@ -52,8 +33,7 @@ function hasMismatch(p: Project | LiveProject): boolean {
     const remoteOk = p.verification.checks.find((c) => c.id === 'remote_alignment')?.status !== 'fail'
     return !idOk || !remoteOk
   }
-  const o = OBSERVED[p.id]
-  return Boolean(o && (o.identity !== p.identity || o.remote !== p.remote))
+  return p.health !== 'healthy'
 }
 
 function IsolationWarning({ p }: { p: Project | LiveProject }) {
@@ -62,7 +42,7 @@ function IsolationWarning({ p }: { p: Project | LiveProject }) {
   if (!hasMismatch(p)) return null
 
   const expected = isLiveProject(p) ? p.expectedEmail : p.identity
-  const observed = isLiveProject(p) ? p.identity : OBSERVED[p.id]?.identity || 'UNSET'
+  const observed = isLiveProject(p) ? p.identity : 'UNSET'
 
   return (
     <div className="flex items-start gap-2.5 rounded-xl border border-accent/40 bg-accent/[0.06] px-3.5 py-3 text-[12.5px]">
@@ -100,6 +80,14 @@ function IsolationWarning({ p }: { p: Project | LiveProject }) {
 }
 
 function LiveRepoTable({ repos }: { repos: LiveRepo[] }) {
+  if (repos.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-line bg-surface py-12 text-center text-[13px] text-muted">
+        No Git repositories registered yet. Open or create a project in Projects to inspect its working tree.
+      </div>
+    )
+  }
+
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
       <table className="w-full text-[12.5px]">
@@ -153,61 +141,6 @@ function LiveRepoTable({ repos }: { repos: LiveRepo[] }) {
   )
 }
 
-function RepoTable({ repos }: { repos: typeof REPOS }) {
-  return (
-    <div className="overflow-hidden rounded-xl border border-line bg-surface">
-      <table className="w-full text-[12.5px]">
-        <thead className="border-b border-line bg-surface-2/50 text-left text-[11px] uppercase tracking-[0.06em] text-muted">
-          <tr>
-            {['Repository', 'Project', 'Path', 'Branch', 'Sync', 'Working tree', 'Last activity'].map((h) => (
-              <th key={h} className="px-3 py-2.5 font-semibold">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-line">
-          {repos.map((r) => {
-            const p = PROJECTS.find((x) => x.id === r.project)!
-            return (
-              <tr key={r.name} className="hover:bg-hover">
-                <td className="px-3 py-2.5">
-                  <div className="flex items-center gap-2 font-medium">
-                    <FolderGit2 className="size-3.5 text-muted" />
-                    {r.name}
-                  </div>
-                  <div className="pl-5.5 text-[11px] text-muted">{r.lang}</div>
-                </td>
-                <td className="px-3">
-                  <span className="flex items-center gap-1.5">
-                    <span className="size-2 rounded-sm" style={{ background: p.color }} />
-                    {p.name}
-                  </span>
-                </td>
-                <td className="px-3 font-mono text-[11.5px] text-muted">{r.path}</td>
-                <td className="px-3 font-mono text-[11.5px]">
-                  <span className="flex items-center gap-1">
-                    <GitBranch className="size-3 text-muted" />
-                    {r.branch}
-                  </span>
-                </td>
-                <td className="px-3 font-mono text-[11.5px]">
-                  <span className={r.ahead ? 'text-success-fg' : 'text-muted'}>↑{r.ahead}</span>{' '}
-                  <span className={r.behind ? 'text-accent-fg' : 'text-muted'}>↓{r.behind}</span>
-                </td>
-                <td className="px-3">
-                  {r.dirty ? <Badge tone="accent">{r.dirty} changed</Badge> : <Badge tone="success">clean</Badge>}
-                </td>
-                <td className="px-3 text-muted">{r.last}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
 export function Repositories() {
   const s = useStore()
   return (
@@ -227,7 +160,7 @@ export function Repositories() {
           )}
         </div>
         <div className="mt-5">
-          {s.daemonConnected ? <LiveRepoTable repos={s.liveRepos} /> : <RepoTable repos={REPOS} />}
+          <LiveRepoTable repos={s.liveRepos} />
         </div>
       </div>
     </div>
@@ -238,8 +171,8 @@ function NewProjectWizard({ open, onClose }: { open: boolean; onClose: () => voi
   const s = useStore()
   const [step, setStep] = useState(0)
   const [profile, setProfile] = useState<'personal' | 'office'>('personal')
-  const [name, setName] = useState('billing-service')
-  const [root, setRoot] = useState('~/Development/Personal/billing-service')
+  const [name, setName] = useState('my-service')
+  const [root, setRoot] = useState('~/Development/Personal/my-service')
   const [identity, setIdentity] = useState('asibulhasan23@gmail.com')
   const [remoteOrigin, setRemoteOrigin] = useState('')
   const [scope, setScope] = useState<string[]>(['agent-workspace', 'workspace'])
@@ -258,8 +191,7 @@ function NewProjectWizard({ open, onClose }: { open: boolean; onClose: () => voi
 
   const handleCreate = async () => {
     if (!s.daemonConnected) {
-      s.toast(`Project ${name} created`, 'success')
-      close()
+      s.toast('Creating a project requires the local Aidly AI daemon', 'danger')
       return
     }
     setCreating(true)
@@ -357,24 +289,30 @@ function NewProjectWizard({ open, onClose }: { open: boolean; onClose: () => voi
           <>
             <SectionLabel>MCP access scope</SectionLabel>
             <div className="grid grid-cols-2 gap-2">
-              {(s.daemonConnected ? s.liveMcpServers : MCP_SERVERS).map((m) => {
-                const on = scope.includes(m.id)
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => setScope(on ? scope.filter((x) => x !== m.id) : [...scope, m.id])}
-                    className={cx(
-                      'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px]',
-                      on ? 'border-action bg-action/[0.06]' : 'border-line hover:bg-hover'
-                    )}
-                  >
-                    <span className={cx('flex size-4 items-center justify-center rounded border', on ? 'border-action bg-action text-white' : 'border-line')}>
-                      {on && <Check className="size-3" />}
-                    </span>
-                    {m.name}
-                  </button>
-                )
-              })}
+              {s.liveMcpServers.length === 0 ? (
+                <div className="col-span-2 rounded-lg border border-dashed border-line px-3 py-4 text-[12px] text-muted">
+                  Default workbench MCP tools will be scoped cleanly upon initialization.
+                </div>
+              ) : (
+                s.liveMcpServers.map((m) => {
+                  const on = scope.includes(m.id)
+                  return (
+                    <button
+                      key={m.id}
+                      onClick={() => setScope(on ? scope.filter((x) => x !== m.id) : [...scope, m.id])}
+                      className={cx(
+                        'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px]',
+                        on ? 'border-action bg-action/[0.06]' : 'border-line hover:bg-hover'
+                      )}
+                    >
+                      <span className={cx('flex size-4 items-center justify-center rounded border', on ? 'border-action bg-action text-white' : 'border-line')}>
+                        {on && <Check className="size-3" />}
+                      </span>
+                      {m.name}
+                    </button>
+                  )
+                })
+              )}
             </div>
             <div className="text-[12px] text-muted">
               Memory namespace <span className="font-mono text-fg">mem://{profile}/{slug}</span> will be created empty and isolated.
@@ -431,15 +369,12 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
   const s = useStore()
   const [tab, setTab] = useState<DTab>('overview')
   const live = isLiveProject(p)
-  const x = EXTRA[p.id] || {
-    model: s.model.label,
-    memory: live ? `mem://${p.profile}/${p.id}` : `mem://${p.id}`,
-    memEntries: live ? p.memEntries : 0,
-    scope: ['agent-workspace', 'workspace'],
-    profile: live ? p.profile : 'personal',
-  }
+  const profileName = live ? p.profile : 'personal'
+  const memNs = live ? `mem://${p.profile}/${p.id}` : `mem://${p.id}`
+  const memEntriesCount = live ? p.memEntries : 0
+  const mcpScope = s.liveMcpServers.filter((m) => m.status === 'connected').map((m) => m.id)
   const isActive = s.project.id === p.id
-  const detailRepos = s.daemonConnected ? s.liveRepos.filter((r) => r.projectId === p.id) : []
+  const detailRepos = s.liveRepos.filter((r) => r.projectId === p.id)
 
   return (
     <div className="h-full overflow-y-auto">
@@ -512,9 +447,9 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
                       ['Git remote', p.remote, <FolderGit2 key="g" />],
                       ['Branch', p.branch, <GitBranch key="b" />],
                       ['Git identity', p.identity, <User key="u" />],
-                      ['Workspace profile', x.profile, <Cpu key="w" />],
-                      ['Memory namespace', x.memory, <Brain key="m" />],
-                      ['MCP access scope', x.scope.join(' · '), <Plug key="p" />],
+                      ['Workspace profile', profileName, <Cpu key="w" />],
+                      ['Memory namespace', memNs, <Brain key="m" />],
+                      ['MCP access scope', mcpScope.join(' · ') || 'none connected', <Plug key="p" />],
                     ].map(([k, v, icon]) => (
                       <div key={k as string} className="flex gap-2.5">
                         <span className="mt-0.5 text-muted [&>svg]:size-3.5">{icon}</span>
@@ -530,11 +465,10 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
                 </Card>
                 <Card title="Defaults">
                   <div className="space-y-2.5 text-[12.5px]">
-                    <Row k="Default model" v={x.model} />
+                    <Row k="Default model" v={s.model.label} />
                     <Row k="Agent mode" v={s.agentMode} />
                     <Row k="Permission mode" v={s.permMode} />
-                    <Row k="Token budget / task" v="400K" />
-                    <Row k="Memory entries" v={String(x.memEntries)} />
+                    <Row k="Memory entries" v={String(memEntriesCount)} />
                     <Row k="Health" v={<span className={p.health === 'healthy' ? 'text-success-fg' : 'text-accent-fg'}>{p.health}</span>} />
                   </div>
                 </Card>
@@ -567,9 +501,7 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
               )}
             </>
           )}
-          {tab === 'repos' && (
-            s.daemonConnected ? <LiveRepoTable repos={detailRepos} /> : <RepoTable repos={REPOS.filter((r) => r.project === p.id)} />
-          )}
+          {tab === 'repos' && <LiveRepoTable repos={detailRepos} />}
           {tab === 'instructions' && (
             <Card
               title={<span className="font-mono text-[12.5px]">AGENTS.md</span>}
@@ -580,28 +512,34 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
               }
             >
               <pre className="max-h-96 overflow-auto font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-fg/85">
-                {isActive && s.daemonConnected
-                  ? s.liveInstructions.find((l) => l.id === 'project')?.body || 'No AGENTS.md content.'
-                  : `# ${p.name}\n\n- Use pnpm, never npm.\n- All money values are integer cents.\n- Migrations must be reversible; run them only with approval.\n- Tests live next to sources as *.test.ts.`}
+                {isActive
+                  ? s.liveInstructions.find((l) => l.id === 'project')?.body || 'No AGENTS.md loaded for this project.'
+                  : 'Switch active scope to load AGENTS.md from disk.'}
               </pre>
             </Card>
           )}
           {tab === 'memory' && (
-            <Card padded={false} title={<span className="flex items-center gap-2">Project memory <span className="font-mono text-[11px] font-normal text-muted">{x.memory}</span></span>}>
-              <div className="divide-y divide-line">
-                {['Money values are stored as integer cents', 'Bank lines post 1–3 days late; never match by date window', 'FX tolerance defaults to 0.01, configurable per company', 'Payroll module owned by @maria — ask before refactoring'].map((m, i) => (
-                  <div key={m} className="flex items-center gap-3 px-4 py-2.5 text-[13px]">
-                    <Brain className="size-3.5 text-success-fg" />
-                    <span className="flex-1">{m}</span>
-                    <span className="font-mono text-[11px] text-muted">from SES-0001{18 + i}</span>
-                  </div>
-                ))}
-              </div>
+            <Card padded={false} title={<span className="flex items-center gap-2">Project memory <span className="font-mono text-[11px] font-normal text-muted">{memNs}</span></span>}>
+              {!isActive || !(s.liveMemory?.entries.length) ? (
+                <div className="py-8 text-center text-[13px] text-muted">
+                  {isActive ? 'No FTS5 memory entries saved for this project yet.' : 'Switch active scope to view scoped project memory.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-line">
+                  {s.liveMemory.entries.map((m) => (
+                    <div key={m.id} className="flex items-center gap-3 px-4 py-2.5 text-[13px]">
+                      <Brain className="size-3.5 text-success-fg" />
+                      <span className="flex-1">{m.text}</span>
+                      <span className="font-mono text-[11px] text-muted">{m.source}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Card>
           )}
           {tab === 'sessions' && (
             <Card padded={false}>
-              {(s.daemonConnected ? (isActive ? s.sessionsForUi : []) : SESSIONS.filter((x) => x.project === p.name)).map((x) => (
+              {(isActive ? s.sessionsForUi : []).map((x) => (
                 <button
                   key={x.id}
                   onClick={() => (s.daemonConnected ? void s.selectChat(x.id) : null, s.setRoute('chat'))}
@@ -615,48 +553,63 @@ function ProjectDetail({ p, onBack }: { p: Project | LiveProject; onBack: () => 
                   <span className="w-14 text-right font-mono text-[11px] text-muted">{fmt(x.tokens)}</span>
                 </button>
               ))}
-              {(s.daemonConnected ? (isActive ? s.sessionsForUi.length === 0 : true) : SESSIONS.filter((x) => x.project === p.name).length === 0) && (
-                <div className="py-8 text-center text-[13px] text-muted">No sessions loaded for this project yet.</div>
+              {(isActive ? s.sessionsForUi.length === 0 : true) && (
+                <div className="py-8 text-center text-[13px] text-muted">No sessions recorded for this project yet.</div>
               )}
             </Card>
           )}
           {tab === 'files' && (
             <Card padded={false}>
-              {(s.daemonConnected && isActive && s.projectFiles.length > 0
-                ? s.projectFiles.slice(0, 25)
-                : ['src/ledger/reconcile.ts', 'src/ledger/post.ts', 'db/schema.prisma', 'AGENTS.md']
-              ).map((f) => (
-                <div key={f} className="flex items-center gap-2.5 border-b border-line px-4 py-2 font-mono text-[12px] last:border-0">
-                  <FileCode2 className="size-3.5 text-muted" />
-                  {f}
+              {isActive && s.projectFiles.length > 0 ? (
+                s.projectFiles.slice(0, 30).map((f) => (
+                  <div key={f} className="flex items-center gap-2.5 border-b border-line px-4 py-2 font-mono text-[12px] last:border-0">
+                    <FileCode2 className="size-3.5 text-muted" />
+                    {f}
+                  </div>
+                ))
+              ) : (
+                <div className="py-8 text-center text-[13px] text-muted">
+                  {isActive ? 'No tracked files returned yet.' : 'Switch active scope to list tracked repository files.'}
                 </div>
-              ))}
+              )}
             </Card>
           )}
           {tab === 'agents' && (
             <Card padded={false}>
-              {TASKS.filter((t) => t.project === p.name).map((t) => (
-                <div key={t.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-0">
-                  <span className="flex-1 text-[13px]">{t.name}</span>
-                  <span className="text-[11.5px] text-muted">
-                    {t.agent} · {t.model}
-                  </span>
-                  <StatusBadge status={t.status} />
-                </div>
-              ))}
+              {s.tasks.filter((t) => t.project === p.name).length === 0 ? (
+                <div className="py-8 text-center text-[13px] text-muted">No tasks running for {p.name}.</div>
+              ) : (
+                s.tasks
+                  .filter((t) => t.project === p.name)
+                  .map((t) => (
+                    <div key={t.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-0">
+                      <span className="flex-1 text-[13px]">{t.name}</span>
+                      <span className="text-[11.5px] text-muted">
+                        {t.agent} · {t.model}
+                      </span>
+                      <StatusBadge status={t.status} />
+                    </div>
+                  ))
+              )}
             </Card>
           )}
           {tab === 'activity' && (
             <Card>
-              <ol className="relative border-l border-line pl-4 text-[12.5px]">
-                {['Build agent wrote src/ledger/reconcile.ts', 'You approved git push to origin', 'Compaction · 38 messages summarized', 'Memory entry added: FX tolerance'].map((a, i) => (
-                  <li key={a} className="relative pb-3 last:pb-0">
-                    <span className="absolute top-1.5 -left-[20.5px] size-2 rounded-full bg-accent" />
-                    {a}
-                    <div className="text-[11px] text-muted">{[4, 12, 42, 60][i]} min ago</div>
-                  </li>
-                ))}
-              </ol>
+              {isActive && (s.activeSession?.activity.length || 0) > 0 ? (
+                <ol className="relative border-l border-line pl-4 text-[12.5px]">
+                  {s.activeSession!.activity.map((a, i) => (
+                    <li key={`${a.t}-${i}`} className="relative pb-3 last:pb-0">
+                      <span className="absolute top-1.5 -left-[20.5px] size-2 rounded-full bg-accent" />
+                      {a.d}
+                      <div className="text-[11px] text-muted">
+                        {a.t} · {a.m}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <div className="py-6 text-center text-[13px] text-muted">No recent session activity recorded.</div>
+              )}
             </Card>
           )}
         </div>
@@ -719,10 +672,7 @@ export function Projects() {
         <div className="mt-5 grid grid-cols-3 gap-4">
           {list.map((p) => {
             const live = isLiveProject(p)
-            const x = EXTRA[p.id] || {
-              model: s.model.label,
-              memEntries: live ? p.memEntries : 0,
-            }
+            const memCount = live ? p.memEntries : 0
             const warn = hasMismatch(p)
             return (
               <button
@@ -768,10 +718,10 @@ export function Projects() {
                 )}
                 <div className="mt-3.5 flex items-center gap-2 border-t border-line pt-3 text-[11.5px] text-muted">
                   <Cpu className="size-3.5" />
-                  {live ? p.profile : x.model}
+                  {live ? p.profile : 'local'}
                   <span className="flex-1" />
                   <Brain className="size-3.5" />
-                  {x.memEntries}
+                  {memCount}
                   <span className="ml-2">{p.last}</span>
                 </div>
               </button>

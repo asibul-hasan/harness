@@ -18,13 +18,14 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.1",
-    "electron": "^35.1.5",
+    "electron": "35.7.5",
     "electron-builder": "^26.0.12",
     "typescript": "^5.7.2"
   },
   "build": {
     "appId": "com.aidlyai.workbench",
     "productName": "Aidly AI",
+    "electronVersion": "35.7.5",
     "directories": {
       "output": "release"
     },

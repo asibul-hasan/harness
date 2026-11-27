@@ -32,7 +32,7 @@ export function TokenWidget() {
   const u = s.usage
   const freshIn = Math.max(0, u.input - u.cached)
   const total = u.input + u.output
-  const sessionId = s.activeSession?.id || 'SES-000124'
+  const sessionId = s.activeSession?.id || s.sessionsForUi[0]?.id || 'Idle'
 
   return (
     <Popover
@@ -173,7 +173,7 @@ export function TokenWidget() {
         </div>
       </div>
       <div className="flex items-center justify-between border-t border-line px-4 py-2.5">
-        <SectionLabel>{s.daemonConnected ? 'Scoped session' : 'Illustrative values'}</SectionLabel>
+        <SectionLabel>{s.daemonConnected ? 'Scoped session' : s.testSeed ? 'Test telemetry' : 'No active session'}</SectionLabel>
         <Button
           size="sm"
           variant="secondary"

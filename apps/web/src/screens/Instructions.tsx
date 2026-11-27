@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, FileText, GitMerge, RotateCcw } from 'lucide-react'
-import { INSTRUCTION_LAYERS, detectConflicts, rulesOf, type InstructionLayer } from '../memory'
+import { detectConflicts, rulesOf, type InstructionLayer } from '../memory'
 import { useStore } from '../store'
 import { Badge, Button, Card, cx, SectionLabel } from '../ui'
 
@@ -11,7 +11,7 @@ const LAYER_TONE = { global: 'neutral', project: 'action', path: 'success', sess
 
 export function Instructions() {
   const s = useStore()
-  const sourceLayers = s.daemonConnected ? s.liveInstructions : INSTRUCTION_LAYERS
+  const sourceLayers = s.liveInstructions
   const [bodies, setBodies] = useState<Record<string, string>>(() =>
     Object.fromEntries(sourceLayers.map((l) => [l.id, l.body]))
   )
@@ -20,19 +20,32 @@ export function Instructions() {
 
   // Refresh editor buffers when live project or daemon layers change
   useEffect(() => {
-    if (!s.daemonConnected) return
     const next = Object.fromEntries(s.liveInstructions.map((l) => [l.id, l.body]))
     setBodies(next)
     setSaved(next)
-  }, [s.daemonConnected, s.liveInstructions, s.project.id])
+  }, [s.liveInstructions, s.project.id])
+
+  if (sourceLayers.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-8">
+        <Card title="Instructions & Rules">
+          <p className="text-[13px] text-muted">
+            No instruction layers loaded yet. Select a registered project or ensure the local daemon is running.
+          </p>
+        </Card>
+      </div>
+    )
+  }
 
   const layer = sourceLayers.find((l) => l.id === s.instrLayer) ?? sourceLayers[0]
   const dirty = bodies[layer.id] !== saved[layer.id]
 
-  const ordered = ORDER.map((id) => ({
-    ...(sourceLayers.find((l) => l.id === id) ?? INSTRUCTION_LAYERS.find((l) => l.id === id)!),
-    body: bodies[id] ?? '',
-  }))
+  const ordered = ORDER.map((id) => sourceLayers.find((l) => l.id === id))
+    .filter((l): l is InstructionLayer => Boolean(l))
+    .map((l) => ({
+      ...l,
+      body: bodies[l.id] ?? '',
+    }))
   const conflicts = useMemo(() => detectConflicts(ordered), [bodies]) // eslint-disable-line react-hooks/exhaustive-deps
   const effective: Rule[] = ordered.flatMap((l) =>
     rulesOf(l.body).map((text) => {

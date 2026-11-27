@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { DaemonConfig } from './config.js'
+import type { SettingsStore } from './settings-store.js'
 import type { ModelInfo, ProviderId, ProviderSummary } from './types.js'
 
 export interface LlmToolDef {
@@ -78,8 +79,15 @@ const FALLBACK_OLLAMA_MODEL: ModelInfo = {
 export class ProviderRegistry {
   private keysFile: string
 
-  constructor(private config: DaemonConfig) {
+  constructor(
+    private config: DaemonConfig,
+    private settingsStore?: SettingsStore
+  ) {
     this.keysFile = path.join(this.config.dataDir, 'provider-keys.json')
+  }
+
+  private getOllamaUrl(): string {
+    return (this.settingsStore?.getSettings().ollamaBaseUrl || this.config.ollamaBaseUrl).replace(/\/$/, '')
   }
 
   private readSavedKeys(): Partial<Record<ProviderId, string>> {
@@ -116,6 +124,94 @@ export class ProviderRegistry {
     return { keyHint: trimmed ? trimmed.slice(-4) : null }
   }
 
+  public deleteProviderKey(providerId: ProviderId): void {
+    this.saveProviderKey(providerId, '')
+  }
+
+  public async testProviderConnection(
+    providerId: ProviderId,
+    candidateKey?: string,
+    candidateEndpoint?: string
+  ): Promise<{ ok: boolean; latencyMs: number; modelCount: number; message: string }> {
+    const t0 = Date.now()
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 5000)
+
+    try {
+      if (providerId === 'ollama') {
+        const base = (candidateEndpoint || this.getOllamaUrl()).replace(/\/$/, '')
+        const res = await fetch(`${base}/api/tags`, { signal: ac.signal })
+        if (!res.ok) {
+          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `HTTP ${res.status}` }
+        }
+        const data = (await res.json()) as { models?: unknown[] }
+        const count = Array.isArray(data.models) ? data.models.length : 0
+        return {
+          ok: true,
+          latencyMs: Date.now() - t0,
+          modelCount: count,
+          message: `Ollama connected (${count} model${count === 1 ? '' : 's'})`,
+        }
+      }
+
+      const apiKey = candidateKey?.trim() || this.getApiKey(providerId)
+      if (!apiKey) {
+        return { ok: false, latencyMs: 0, modelCount: 0, message: 'No API key configured' }
+      }
+
+      if (providerId === 'openai') {
+        const base = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
+        const res = await fetch(`${base}/models`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: ac.signal,
+        })
+        if (!res.ok) {
+          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `OpenAI HTTP ${res.status}` }
+        }
+        const data = (await res.json()) as { data?: unknown[] }
+        const count = Array.isArray(data.data) ? data.data.length : 0
+        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `OpenAI verified (${count} models)` }
+      }
+
+      if (providerId === 'anthropic') {
+        const res = await fetch('https://api.anthropic.com/v1/models', {
+          headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+          signal: ac.signal,
+        })
+        if (!res.ok) {
+          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `Anthropic HTTP ${res.status}` }
+        }
+        const data = (await res.json()) as { data?: unknown[] }
+        const count = Array.isArray(data.data) ? data.data.length : 0
+        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `Anthropic verified (${count} models)` }
+      }
+
+      if (providerId === 'google') {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+          { signal: ac.signal }
+        )
+        if (!res.ok) {
+          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `Google Gemini HTTP ${res.status}` }
+        }
+        const data = (await res.json()) as { models?: unknown[] }
+        const count = Array.isArray(data.models) ? data.models.length : 0
+        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `Gemini verified (${count} models)` }
+      }
+
+      return { ok: false, latencyMs: 0, modelCount: 0, message: `Unsupported provider '${providerId}'` }
+    } catch (err: any) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        modelCount: 0,
+        message: err?.message || 'Connection failed',
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private getApiKey(providerId: ProviderId): string | null {
     const saved = this.readSavedKeys()[providerId]
     if (saved) return saved
@@ -126,10 +222,11 @@ export class ProviderRegistry {
   }
 
   private async fetchOllamaModels(): Promise<{ ok: boolean; models: ModelInfo[]; error?: string }> {
+    const ollamaUrl = this.getOllamaUrl()
     try {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 1800)
-      const res = await fetch(`${this.config.ollamaBaseUrl}/api/tags`, {
+      const res = await fetch(`${ollamaUrl}/api/tags`, {
         signal: controller.signal,
       })
       clearTimeout(timer)
@@ -179,7 +276,7 @@ export class ProviderRegistry {
         id: 'ollama',
         name: 'Ollama (local)',
         status: ollama.ok ? 'connected' : 'not_configured',
-        endpoint: this.config.ollamaBaseUrl,
+        endpoint: this.getOllamaUrl(),
         keyHint: null,
         local: true,
         models: ollama.models,
@@ -220,8 +317,9 @@ export class ProviderRegistry {
 
   public async resolveModel(modelId?: string): Promise<ModelInfo> {
     const { models, providers } = await this.listProvidersAndModels()
-    if (modelId) {
-      const exact = models.find((m) => m.id === modelId || m.modelName === modelId)
+    const targetId = modelId || this.settingsStore?.getSettings().roleModels.chat
+    if (targetId) {
+      const exact = models.find((m) => m.id === targetId || m.modelName === targetId)
       if (exact) return exact
     }
     const ollama = providers.find((p) => p.id === 'ollama')
@@ -300,7 +398,7 @@ export class ProviderRegistry {
       }))
     }
 
-    const res = await fetch(`${this.config.ollamaBaseUrl}/api/chat`, {
+    const res = await fetch(`${this.getOllamaUrl()}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

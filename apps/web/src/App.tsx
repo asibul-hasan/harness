@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { StoreProvider, useStore } from './store'
+import { StoreProvider, useStore, type StoreTestSeed } from './store'
 import { Sidebar } from './shell/Sidebar'
 import { Header } from './shell/Header'
 import { Inspector } from './shell/Inspector'
@@ -108,9 +108,9 @@ function Shell() {
   )
 }
 
-export default function App() {
+export default function App({ testSeed }: { testSeed?: StoreTestSeed } = {}) {
   return (
-    <StoreProvider>
+    <StoreProvider testSeed={testSeed}>
       <Shell />
     </StoreProvider>
   )

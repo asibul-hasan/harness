@@ -7,7 +7,7 @@ export const nid = () => `node-${Date.now().toString(36)}-${++seq}`
 
 export const TRIGGERS = [
   { type: 'schedule', label: 'Schedule', detail: 'Every day at 02:00' },
-  { type: 'webhook', label: 'Webhook', detail: 'POST /hooks/forge/…' },
+  { type: 'webhook', label: 'Webhook', detail: 'POST /hooks/aidly/…' },
   { type: 'github', label: 'GitHub event', detail: 'pull_request.opened' },
   { type: 'file', label: 'File change', detail: 'src/**/*.ts' },
   { type: 'manual', label: 'Manual', detail: 'Run from Aidly AI or ⌘K' },
@@ -72,7 +72,7 @@ export function draftFromText(text: string): { name: string; nodes: FlowNode[] }
   const t = text.toLowerCase()
   const trigger =
     /pull request|\bpr\b/.test(t) ? make('trigger', 'github', 'GitHub event', 'pull_request.opened')
-    : /webhook/.test(t) ? make('trigger', 'webhook', 'Webhook', 'POST /hooks/forge/new')
+    : /webhook/.test(t) ? make('trigger', 'webhook', 'Webhook', 'POST /hooks/aidly/new')
     : /file|docs? change|on save/.test(t) ? make('trigger', 'file', 'File change', 'docs/**/*.md')
     : /every|daily|night|weekly|monday|morning|\d{1,2}\s?(am|pm)|at \d/.test(t) ? make('trigger', 'schedule', 'Schedule', /week|monday/.test(t) ? 'Mondays at 09:00' : 'Every day at 02:00')
     : make('trigger', 'manual', 'Manual', 'Run from Aidly AI or ⌘K')

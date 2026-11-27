@@ -7,7 +7,8 @@ import { loadDaemonConfig, type DaemonConfig } from './config.js'
 import { McpManager } from './mcp-manager.js'
 import { ProviderRegistry } from './providers.js'
 import { SessionStore } from './session-store.js'
-import type { AgentMode, Decision, PermMode, ProviderId, SecretStoreAdapter } from './types.js'
+import { SettingsStore } from './settings-store.js'
+import type { AgentMode, Decision, PermLevel, PermMode, ProviderId, SecretStoreAdapter } from './types.js'
 import { WorkbenchBridge } from './workbench-bridge.js'
 
 export type { DaemonConfig, ProviderId, SecretStoreAdapter }
@@ -43,6 +44,7 @@ export interface DaemonRuntime {
   server: http.Server
   config: DaemonConfig
   bridge: WorkbenchBridge
+  settings: SettingsStore
   mcp: McpManager
   providers: ProviderRegistry
   sessions: SessionStore
@@ -52,11 +54,12 @@ export interface DaemonRuntime {
 
 export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRuntime {
   const config = loadDaemonConfig(overrides)
+  const settings = new SettingsStore(config)
   const bridge = new WorkbenchBridge(config)
-  const mcp = new McpManager(config, bridge)
-  const providers = new ProviderRegistry(config)
+  const mcp = new McpManager(config, bridge, settings)
+  const providers = new ProviderRegistry(config, settings)
   const sessions = new SessionStore(config)
-  const chat = new ChatEngine(bridge, mcp, providers, sessions)
+  const chat = new ChatEngine(bridge, mcp, providers, sessions, settings)
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin
@@ -110,6 +113,10 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         const memory = bridge.queryProjectMemory(activeProject, '')
         const globalMemory = bridge.getGlobalMemoryFiles()
         const knowledge = bridge.getKnowledgeDocs(activeProject)
+        const appSettings = settings.getSettings()
+        const permissions = settings.getPermissionsPolicy()
+        const storage = settings.getStorageStats(projects)
+        const skills = settings.listSkills(activeProject)
 
         sendJson(res, 200, {
           projects,
@@ -128,6 +135,10 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           memory,
           globalMemory,
           knowledge,
+          settings: appSettings,
+          permissions,
+          storage,
+          skills,
         })
         return
       }
@@ -156,6 +167,7 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           memory: bridge.queryProjectMemory(activeProject, ''),
           globalMemory: bridge.getGlobalMemoryFiles(),
           knowledge: bridge.getKnowledgeDocs(activeProject),
+          skills: settings.listSkills(activeProject),
         })
         return
       }
@@ -378,9 +390,199 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         return
       }
 
+      if (req.method === 'DELETE' && keyMatch) {
+        const providerId = keyMatch[1] as ProviderId
+        providers.deleteProviderKey(providerId)
+        const data = await providers.listProvidersAndModels()
+        sendJson(res, 200, data)
+        return
+      }
+
+      const testProvMatch = pathname.match(/^\/api\/providers\/(ollama|openai|anthropic|google)\/test$/)
+      if (req.method === 'POST' && testProvMatch) {
+        const providerId = testProvMatch[1] as ProviderId
+        const body = await readJsonBody(req)
+        const testRes = await providers.testProviderConnection(
+          providerId,
+          body.apiKey ? String(body.apiKey) : undefined,
+          body.endpoint ? String(body.endpoint) : undefined
+        )
+        sendJson(res, 200, testRes)
+        return
+      }
+
+      // Phase 4: Permissions & Resource Policy Matrix
+      if (req.method === 'GET' && pathname === '/api/workbench/permissions') {
+        sendJson(res, 200, { permissions: settings.getPermissionsPolicy() })
+        return
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/workbench/permissions') {
+        const body = await readJsonBody(req)
+        const permissions = settings.updatePermissionsPolicy({
+          permMode: body.permMode,
+          projectId: body.projectId ? String(body.projectId) : undefined,
+          matrix: body.matrix && typeof body.matrix === 'object' ? body.matrix : undefined,
+        })
+        sendJson(res, 200, { permissions })
+        return
+      }
+
+      // Phase 4: Settings, Storage Telemetry & Skills
+      if (req.method === 'GET' && pathname === '/api/settings') {
+        const projects = bridge.listProjects()
+        sendJson(res, 200, {
+          settings: settings.getSettings(),
+          storage: settings.getStorageStats(projects),
+        })
+        return
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/settings') {
+        const body = await readJsonBody(req)
+        const updated = settings.updateSettings(body || {})
+        const provData = await providers.listProvidersAndModels()
+        sendJson(res, 200, {
+          settings: updated,
+          ...provData,
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/settings/import') {
+        const body = await readJsonBody(req)
+        const incoming = body.settings || body
+        if (!incoming || typeof incoming !== 'object') {
+          sendJson(res, 400, { error: 'Invalid settings JSON payload' })
+          return
+        }
+        const updated = settings.updateSettings(incoming as Record<string, unknown>)
+        if (incoming.permissions && typeof incoming.permissions === 'object') {
+          settings.updatePermissionsPolicy(incoming.permissions as any)
+        }
+        const provData = await providers.listProvidersAndModels()
+        sendJson(res, 200, {
+          settings: updated,
+          permissions: settings.getPermissionsPolicy(),
+          ...provData,
+        })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/workbench/storage') {
+        sendJson(res, 200, { storage: settings.getStorageStats(bridge.listProjects()) })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/settings/clear-cache') {
+        const freed = settings.clearCaches()
+        sendJson(res, 200, {
+          ...freed,
+          storage: settings.getStorageStats(bridge.listProjects()),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/settings/backup') {
+        const result = settings.createBackup()
+        sendJson(res, 200, {
+          ...result,
+          storage: settings.getStorageStats(bridge.listProjects()),
+        })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/workbench/skills') {
+        const activeProject = bridge.getActiveProject()
+        sendJson(res, 200, { skills: settings.listSkills(activeProject) })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workbench/skills') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const skills = settings.saveSkill(activeProject, {
+          name: String(body.name || ''),
+          body: String(body.body || ''),
+          scope: body.scope === 'project' ? 'project' : 'global',
+        })
+        sendJson(res, 201, { skills })
+        return
+      }
+
       // MCP Servers & Direct Tool Call
       if (req.method === 'GET' && pathname === '/api/mcp/servers') {
         const activeProject = bridge.getActiveProject()
+        const mcpServers = await mcp.listServers(activeProject)
+        sendJson(res, 200, { mcpServers })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mcp/servers/test') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const result = await mcp.testConnection(activeProject, {
+          name: body.name ? String(body.name) : undefined,
+          transport: body.transport === 'http' ? 'http' : 'stdio',
+          command: body.command ? String(body.command) : undefined,
+          args: Array.isArray(body.args) ? body.args.map(String) : undefined,
+          env: body.env && typeof body.env === 'object' ? body.env : undefined,
+          url: body.url ? String(body.url) : undefined,
+          headers: body.headers && typeof body.headers === 'object' ? body.headers : undefined,
+        })
+        sendJson(res, 200, result)
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mcp/servers') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const mcpServers = await mcp.addCustomServer(activeProject, {
+          name: String(body.name || ''),
+          transport: body.transport === 'http' ? 'http' : 'stdio',
+          command: body.command ? String(body.command) : undefined,
+          args: Array.isArray(body.args) ? body.args.map(String) : undefined,
+          env: body.env && typeof body.env === 'object' ? body.env : undefined,
+          url: body.url ? String(body.url) : undefined,
+          headers: body.headers && typeof body.headers === 'object' ? body.headers : undefined,
+        })
+        sendJson(res, 201, { mcpServers })
+        return
+      }
+
+      const mcpReconnectMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/reconnect$/)
+      if (req.method === 'POST' && mcpReconnectMatch) {
+        const activeProject = bridge.getActiveProject()
+        const mcpServers = await mcp.reconnectServer(activeProject, decodeURIComponent(mcpReconnectMatch[1]))
+        sendJson(res, 200, { mcpServers })
+        return
+      }
+
+      const mcpServerDelMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)$/)
+      if (req.method === 'DELETE' && mcpServerDelMatch) {
+        const removed = await mcp.removeCustomServer(decodeURIComponent(mcpServerDelMatch[1]))
+        const activeProject = bridge.getActiveProject()
+        const mcpServers = await mcp.listServers(activeProject)
+        sendJson(res, removed ? 200 : 404, { deleted: removed, mcpServers })
+        return
+      }
+
+      const mcpToolPrefMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/tools\/([^/]+)$/)
+      if (req.method === 'PUT' && mcpToolPrefMatch) {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        mcp.setToolPref(
+          activeProject,
+          decodeURIComponent(mcpToolPrefMatch[1]),
+          decodeURIComponent(mcpToolPrefMatch[2]),
+          {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            permOverride:
+              body.permOverride === 'allow' || body.permOverride === 'ask' || body.permOverride === 'deny'
+                ? (body.permOverride as PermLevel)
+                : undefined,
+          }
+        )
         const mcpServers = await mcp.listServers(activeProject)
         sendJson(res, 200, { mcpServers })
         return
@@ -564,6 +766,7 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
     server,
     config,
     bridge,
+    settings,
     mcp,
     providers,
     sessions,

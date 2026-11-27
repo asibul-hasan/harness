@@ -8,12 +8,6 @@ import { countActions } from './automations/flow'
 
 type Run = { id: string; automation: string; status: 'running' | 'ok' | 'failed'; started: string; duration: string; tokens: string; log: string[] }
 
-const RUN_SEED: Run[] = [
-  { id: 'RUN-904', automation: 'Rebuild docs on change', status: 'failed', started: '38 min ago', duration: '41s', tokens: '6.2K', log: ['trigger file.change docs/guide/setup.md', 'terminal.exec pnpm docs:build', 'error: MDX parse failed at docs/guide/setup.md:42', 'retry 1/3 in 30s … failed', 'retry 2/3 in 60s … failed', 'gave up after 3 attempts'] },
-  { id: 'RUN-903', automation: 'PR review on open', status: 'ok', started: '2 h ago', duration: '1m 12s', tokens: '38.4K', log: ['trigger github pull_request.opened #488', 'agent Reviewer · 3 findings', 'github.create_review (comment) ok'] },
-  { id: 'RUN-902', automation: 'Nightly dependency audit', status: 'ok', started: 'Today 02:00', duration: '2m 03s', tokens: '21.7K', log: ['trigger schedule 02:00', 'skill /dependency-audit · 0 critical, 2 moderate', 'condition false → notify desktop'] },
-]
-
 const STATUS = {
   active: { label: 'Active', tone: 'success' as const, icon: <Zap className="size-3" /> },
   paused: { label: 'Paused', tone: 'neutral' as const, icon: <Clock className="size-3" /> },
@@ -36,13 +30,13 @@ const KPIS: { k: string; f: (a: Automation) => boolean; c: string }[] = [
   { k: 'Failed', f: (a) => a.status === 'failed', c: 'bg-danger' },
   { k: 'Upcoming · 24 h', f: (a) => a.status === 'active' && scheduled(a), c: 'bg-accent' },
 ]
-let runSeq = 905
+let runSeq = 1
 
 export function Automations() {
   const s = useStore()
   const [mode, setMode] = useState<{ kind: 'list' } | { kind: 'build'; id?: string }>({ kind: 'list' })
-  const [runs, setRuns] = useState<Run[]>(RUN_SEED)
-  const [openRun, setOpenRun] = useState<string | null>('RUN-904')
+  const [runs, setRuns] = useState<Run[]>([])
+  const [openRun, setOpenRun] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const list = s.automations.filter((a) => filter === 'all' || a.status === filter)
 
@@ -145,12 +139,15 @@ export function Automations() {
             <div className="col-span-full flex flex-col items-center rounded-xl border border-dashed border-line py-12 text-center">
               <Workflow className="size-5 text-muted" />
               <div className="mt-2 text-[13px] font-medium">No {filter === 'all' ? '' : filter} automations</div>
-              <Button className="mt-3" size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setMode({ kind: 'build' })}>Create automation</Button>
+              <Button className="mt-3" size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setMode({ kind: 'build' })}>Create your first automation</Button>
             </div>
           )}
         </div>
 
         <Card className="mt-5" padded={false} title="Execution history">
+          {runs.length === 0 && (
+            <div className="py-10 text-center text-[13px] text-muted">No automation runs recorded yet.</div>
+          )}
           {runs.map((r) => (
             <div key={r.id} className="border-b border-line last:border-0">
               <button onClick={() => setOpenRun(openRun === r.id ? null : r.id)} aria-expanded={openRun === r.id} className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-hover">
