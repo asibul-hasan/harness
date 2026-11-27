@@ -1,0 +1,32 @@
+{
+  "name": "aidly-ai-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aidly AI — Portable project-isolated AI Engineering Workbench & Harness",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "workspaces": [
+    "mcp",
+    "apps/daemon",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run build:mcp && concurrently -n DAEMON,WEB -c yellow,cyan \"npm --workspace=@aidly-ai/daemon run dev\" \"npm --workspace=@aidly-ai/web run dev\"",
+    "dev:web": "npm --workspace=@aidly-ai/web run dev",
+    "dev:daemon": "npm run build:mcp && npm --workspace=@aidly-ai/daemon run dev",
+    "start": "npm run build && npm --workspace=@aidly-ai/daemon run start",
+    "build": "npm run build:mcp && npm run build:daemon && npm run build:web",
+    "build:mcp": "npm --workspace=@workbench/agent-workspace-mcp run build",
+    "build:daemon": "npm --workspace=@aidly-ai/daemon run build",
+    "build:web": "npm --workspace=@aidly-ai/web run build",
+    "typecheck": "npm --workspace=@workbench/agent-workspace-mcp run lint && npm --workspace=@aidly-ai/daemon run typecheck && npm --workspace=@aidly-ai/web run typecheck",
+    "test": "npm --workspace=@aidly-ai/daemon run test && npm --workspace=@aidly-ai/web run test",
+    "test:daemon": "npm --workspace=@aidly-ai/daemon run test",
+    "test:web": "npm --workspace=@aidly-ai/web run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

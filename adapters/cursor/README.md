@@ -26,7 +26,7 @@ Configure project-scoped MCP in `.cursor/mcp.json`:
     "agent-workspace": {
       "command": "node",
       "args": [
-        "/home/asibul/app/features/mcp/personal-ai-engineering-workbench/mcp/dist/index.js"
+        "<WORKBENCH_HOME>/mcp/dist/index.js"
       ]
     }
   }

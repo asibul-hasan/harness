@@ -57,20 +57,21 @@ export class ApprovalService {
     }
   }
 
-  public listPendingPlans(): ActionPlan[] {
+  public listAllPlans(): ActionPlan[] {
     const dir = this.getPlansDir();
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
     const plans: ActionPlan[] = [];
 
     for (const f of files) {
       try {
-        const plan = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf-8')) as ActionPlan;
-        if (plan.status === 'PENDING_APPROVAL') {
-          plans.push(plan);
-        }
+        plans.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf-8')) as ActionPlan);
       } catch {}
     }
-    return plans;
+    return plans.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  public listPendingPlans(): ActionPlan[] {
+    return this.listAllPlans().filter((p) => p.status === 'PENDING_APPROVAL');
   }
 
   public approvePlan(planId: string, approver: string = 'human_developer'): ActionPlan {
@@ -81,6 +82,22 @@ export class ApprovalService {
 
     plan.status = 'APPROVED';
     plan.approved_at = new Date().toISOString();
+    plan.approved_by = approver;
+
+    const filePath = path.join(this.getPlansDir(), `${planId}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(plan, null, 2), 'utf-8');
+    return plan;
+  }
+
+  public rejectPlan(planId: string, reason: string = 'Denied by developer'): ActionPlan {
+    const plan = this.getPlan(planId);
+    if (!plan) {
+      throw new Error(`Plan '${planId}' does not exist.`);
+    }
+
+    plan.status = 'REJECTED';
+    plan.rejected_at = new Date().toISOString();
+    plan.rejection_reason = reason;
 
     const filePath = path.join(this.getPlansDir(), `${planId}.json`);
     fs.writeFileSync(filePath, JSON.stringify(plan, null, 2), 'utf-8');

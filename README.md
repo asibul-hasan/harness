@@ -120,7 +120,7 @@ This automatically configures directory skeletons, Git conditional identity file
 ### 3. Verify Identity & Isolation
 ```bash
 cd ~/Development/Office/pride-erp-frontend
-/home/asibul/app/features/mcp/personal-ai-engineering-workbench/scripts/verify-project.sh
+"${WORKBENCH_HOME:-$PWD}/scripts/verify-project.sh"
 ```
 
 ---

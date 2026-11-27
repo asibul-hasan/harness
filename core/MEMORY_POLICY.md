@@ -74,10 +74,10 @@ An agent must never silently or automatically write assumptions into permanent m
 ```
 
 ### Protocol Steps:
-1. **Work on the Active Project:** Read only the active project's documentation, `.agent/project.yaml`, and `.agent/memory/`.
+1. **Work on the Active Project:** Read only the active project's documentation, `.agent/project.yaml`, `.agent/STATUS.md`, and `.agent/memory/`.
 2. **Discover Insight:** Identify an important pattern, architectural decision, domain rule, or operational constraint.
-3. **Formulate Proposed Update:** Author a formatted memory block specifying target category, source evidence, and confidence rating.
-4. **Request Human Confirmation:** Present the proposed update to the developer.
+3. **Queue Proposed Update (Batch Mode):** Append proposed entries to `.agent/memory/pending-memory.md` during active work (specifying category, source evidence, and confidence rating) instead of interrupting every edit.
+4. **Request Human Confirmation:** At task handoff or review, present the queued proposals in one pass to the developer.
 5. **Commit to Namespace:**
-   - If approved for the project: write to `.agent/memory/<category>.md`.
+   - If approved for the project: promote into `.agent/memory/` and clear the promoted items from `pending-memory.md`.
    - If approved for global reuse: author as an abstract engineering pattern in `memory/global/` stripped of all proprietary identifiers.

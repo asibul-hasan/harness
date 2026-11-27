@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKBENCH_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+WORKBENCH_ROOT="${WORKBENCH_HOME:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 
 PROFILE=""
 PROJECT_NAME=""
@@ -75,6 +75,8 @@ echo " Directory: ${TARGET_DIR}"
 echo "=========================================================="
 
 mkdir -p "${TARGET_DIR}/.agent/memory"
+mkdir -p "${TARGET_DIR}/.agent/skills"
+mkdir -p "${TARGET_DIR}/.agent/runbooks/scripts"
 
 # Initialize Git repository if not present
 if [ ! -d "${TARGET_DIR}/.git" ]; then
@@ -128,11 +130,14 @@ servers:
     - "${PROJECT_NAME}-production"
 EOF
 
-# 2. Copy documentation templates
-echo "-> Copying CONTEXT.md, DECISIONS.md, SERVER_RUNBOOK.md..."
+# 2. Copy documentation, status, skills, and runbook templates
+echo "-> Copying STATUS.md, CONTEXT.md, DECISIONS.md, SERVER_RUNBOOK.md..."
+cp "${WORKBENCH_ROOT}/templates/project/STATUS.md" "${TARGET_DIR}/.agent/STATUS.md"
 cp "${WORKBENCH_ROOT}/templates/project/CONTEXT.md" "${TARGET_DIR}/.agent/CONTEXT.md"
 cp "${WORKBENCH_ROOT}/templates/project/DECISIONS.md" "${TARGET_DIR}/.agent/DECISIONS.md"
 cp "${WORKBENCH_ROOT}/templates/project/SERVER_RUNBOOK.md" "${TARGET_DIR}/.agent/SERVER_RUNBOOK.md"
+cp "${WORKBENCH_ROOT}/templates/project/skills/README.md" "${TARGET_DIR}/.agent/skills/README.md"
+cp "${WORKBENCH_ROOT}/templates/project/runbooks/scripts/README.md" "${TARGET_DIR}/.agent/runbooks/scripts/README.md"
 
 # 3. Create project memory files
 echo "-> Initializing private project memory namespace..."
@@ -140,6 +145,7 @@ touch "${TARGET_DIR}/.agent/memory/architecture.md"
 touch "${TARGET_DIR}/.agent/memory/development-rules.md"
 touch "${TARGET_DIR}/.agent/memory/decisions.md"
 touch "${TARGET_DIR}/.agent/memory/progress.md"
+cp "${WORKBENCH_ROOT}/templates/memory/PENDING_MEMORY.md" "${TARGET_DIR}/.agent/memory/pending-memory.md"
 
 cat << EOF > "${TARGET_DIR}/.agent/memory/README.md"
 # Project Memory: ${PROJECT_NAME}

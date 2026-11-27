@@ -30,14 +30,43 @@ export interface ProjectManifest {
   };
 }
 
+export type MemoryCategory = 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision';
+export type MemoryConfidence = 'verified' | 'assumed' | 'pending';
+
 export interface MemoryEntry {
   id: string;
   project_id: string;
-  category: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision';
+  category: MemoryCategory;
+  title?: string;
+  summary?: string;
   information: string;
   source: string;
   verified_date: string;
-  confidence: 'verified' | 'assumed' | 'pending';
+  confidence: MemoryConfidence;
+  file_path?: string;
+}
+
+export interface MemorySearchResult {
+  id: string;
+  project_id: string;
+  category: MemoryCategory;
+  title: string;
+  summary: string;
+  source: string;
+  verified_date: string;
+  confidence: MemoryConfidence;
+  snippet?: string;
+}
+
+export interface PendingMemoryProposal {
+  id: string;
+  category: MemoryCategory;
+  title: string;
+  summary: string;
+  information: string;
+  source: string;
+  confidence: MemoryConfidence;
+  proposed_at: string;
 }
 
 export interface ActiveProjectContext {
@@ -63,4 +92,31 @@ export interface ActionPlan {
   status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'EXECUTED';
   created_at: string;
   approved_at?: string;
+  approved_by?: string;
+  rejected_at?: string;
+  rejection_reason?: string;
+}
+
+export interface VerificationCheck {
+  index: number;
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface VerificationReport {
+  targetDir: string;
+  gitRoot?: string;
+  projectId?: string;
+  profile?: 'office' | 'personal' | string;
+  branch?: string;
+  remoteOrigin?: string;
+  activeGitEmail?: string;
+  activeGitName?: string;
+  expectedGitEmail?: string;
+  passed: boolean;
+  failCount: number;
+  warnCount: number;
+  checks: VerificationCheck[];
 }

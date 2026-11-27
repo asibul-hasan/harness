@@ -8,8 +8,8 @@
 
 ## 1. Operating Rules for this Repository
 When editing or developing this workbench:
-1. **Rule Ingestion:** Always adhere to [core/GLOBAL_RULES.md](file:///home/asibul/app/features/mcp/personal-ai-engineering-workbench/core/GLOBAL_RULES.md) and [core/SECURITY_POLICY.md](file:///home/asibul/app/features/mcp/personal-ai-engineering-workbench/core/SECURITY_POLICY.md).
-2. **Schema Conformance:** Any modification to templates (`templates/project/project.yaml`) must strictly conform to [schemas/project.schema.json](file:///home/asibul/app/features/mcp/personal-ai-engineering-workbench/schemas/project.schema.json).
+1. **Rule Ingestion:** Always adhere to [core/GLOBAL_RULES.md](core/GLOBAL_RULES.md) and [core/SECURITY_POLICY.md](core/SECURITY_POLICY.md).
+2. **Schema Conformance:** Any modification to templates (`templates/project/project.yaml`) must strictly conform to [schemas/project.schema.json](schemas/project.schema.json).
 3. **Script Verification:** Any updates to scripts in `scripts/` must be tested for POSIX compliance (`set -euo pipefail`) and verified using `bash -n <script>`.
 4. **Client Portability:** Maintain zero vendor lock-in. All core security features, Git boundaries, and memory schemas must remain executable by standard Linux tools and standard MCP clients.
 

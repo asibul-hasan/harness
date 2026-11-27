@@ -14,6 +14,7 @@ while [ -h "$SCRIPT_SOURCE" ]; do
 done
 SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_SOURCE")" && pwd)"
 WORKBENCH_ROOT="${SCRIPT_DIR}"
+export WORKBENCH_HOME="${WORKBENCH_HOME:-$(cd -P "${SCRIPT_DIR}/.." && pwd)}"
 
 cmd="${1:-help}"
 
@@ -36,6 +37,10 @@ case "$cmd" in
     setup-agent)
         "${WORKBENCH_ROOT}/../adapters/antigravity/setup-antigravity-agent.sh"
         ;;
+    ui|harness)
+        shift || true
+        "${WORKBENCH_ROOT}/start-harness.sh" "${1:-dev}"
+        ;;
     help|-h|--help)
         echo "Personal AI Engineering Workbench CLI"
         echo ""
@@ -45,6 +50,7 @@ case "$cmd" in
         echo "  workbench create ...        Scaffold a new project mind (--profile <office|personal> --name <slug>)"
         echo "  workbench init              Initialize machine Git conditional includes and folders"
         echo "  workbench setup-agent       Install/update Antigravity plugin, rules, hooks, and MCP"
+        echo "  workbench ui [dev|prod]     Start Aidly AI Harness UI + Local Daemon"
         ;;
     *)
         echo "Unknown command: $cmd"

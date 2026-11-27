@@ -28,7 +28,7 @@ In Claude Code, local project MCP configurations are placed in `.mcp.json`:
     "agent-workspace": {
       "command": "node",
       "args": [
-        "/home/asibul/app/features/mcp/personal-ai-engineering-workbench/mcp/dist/index.js"
+        "<WORKBENCH_HOME>/mcp/dist/index.js"
       ],
       "env": {
         "WORKBENCH_ACTIVE_PROJECT_DIR": "."

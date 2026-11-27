@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKBENCH_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+WORKBENCH_ROOT="${WORKBENCH_HOME:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 
 echo "=========================================================="
 echo " Personal AI Engineering Workbench: Initialization"

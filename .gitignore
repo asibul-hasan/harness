@@ -60,3 +60,10 @@ node_modules/
 dist/
 build/
 coverage/
+
+# Aidly AI Harness apps
+apps/*/dist/
+apps/*/node_modules/
+.env.local
+.env.*.local
+*.tsbuildinfo

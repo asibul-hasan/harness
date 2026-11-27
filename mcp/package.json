@@ -4,6 +4,10 @@
   "description": "Agent Workspace MCP Server: Bound project mind, scoped memory, and server safety gates",
   "type": "module",
   "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./core": "./dist/core.js"
+  },
   "bin": {
     "agent-workspace-mcp": "dist/index.js"
   },
@@ -11,11 +15,13 @@
     "build": "tsc",
     "watch": "tsc --watch",
     "start": "node dist/index.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.25.3",
     "js-yaml": "^4.1.0",
+    "node-sqlite3-wasm": "^0.8.61",
     "zod": "^3.25.76"
   },
   "devDependencies": {

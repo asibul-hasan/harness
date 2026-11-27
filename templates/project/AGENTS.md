@@ -15,11 +15,12 @@ Before executing code edits or terminal tasks, confirm:
 
 ## 2. Source of Truth Priority
 1. User instructions in the active prompt.
-2. `.agent/project.yaml` and `.agent/CONTEXT.md`.
+2. `.agent/project.yaml`, `.agent/STATUS.md` (read at start, update at end), and `.agent/CONTEXT.md`.
 3. This file (`AGENTS.md`).
-4. Architecture Decision Records in `.agent/DECISIONS.md`.
-5. Local verified project memory in `.agent/memory/`.
-6. Global engineering standards from Workbench core.
+4. On-demand task modules in `.agent/skills/` (load only when relevant).
+5. Architecture Decision Records in `.agent/DECISIONS.md`.
+6. Local verified project memory in `.agent/memory/`.
+7. Global engineering standards from Workbench core.
 
 *Never import documentation, architecture, or schemas from sibling projects.*
 
@@ -34,13 +35,12 @@ Always run the project's local verification suite before committing:
 ---
 
 ## 4. Server & Infrastructure Safety
-- If interacting with project servers, refer to `.agent/SERVER_RUNBOOK.md`.
+- If interacting with project servers, refer to `.agent/SERVER_RUNBOOK.md` and prefer deterministic scripts in `.agent/runbooks/scripts/`.
 - Never execute destructive actions (`restart`, `migrate`, `drop`, `deploy`) without explicit human confirmation.
 - Read-only diagnostics (`docker ps`, container logs, curl health endpoints) are preferred.
 
 ---
 
-## 5. Memory Management
-- Learnings, bugs, and verified decisions must be recorded in `.agent/memory/`.
-- Format new entries using the Workbench Memory Template.
-- Always obtain user approval before writing to permanent memory.
+## 5. Memory & Handoff Management
+- Update `.agent/STATUS.md` (`Now`, `Last`, `Next`, `Blockers`) at the end of a session.
+- Append discovered lessons and bug traps to `.agent/memory/pending-memory.md` during work; review and promote approved entries to permanent memory in one batch at task completion.

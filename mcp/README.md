@@ -21,14 +21,22 @@ The **Agent Workspace MCP** locks the agent session to the active project reposi
 | Tool Name | Purpose |
 |---|---|
 | `get_active_project` | Returns current project identity, profile, and verification state |
-| `get_project_context` | Loads `.agent/CONTEXT.md` and tech stack metadata |
-| `search_project_memory` | Searches `.agent/memory/` for facts and rules |
-| `save_project_memory` | Saves human-approved knowledge entries |
+| `get_project_context` | Loads `.agent/STATUS.md`, `.agent/CONTEXT.md`, and stack metadata |
+| `list_memory_index` | Reads compact `INDEX.md` catalog of active project memories |
+| `search_project_memory` | Searches active project memory via SQLite FTS5 (`index.db`) |
+| `read_memory` | Reads full atomic Markdown entry by `id` |
+| `propose_memory` | Queues a memory proposal into `.agent/memory/pending-memory.md` |
+| `list_pending_memories` | Lists queued proposals awaiting batch review |
+| `promote_pending_memory` | Promotes approved proposals into atomic memory + FTS5 index |
+| `save_project_memory` | Saves an approved atomic Markdown memory entry directly |
 | `get_project_rules` | Loads project `AGENTS.md` and `.agent/DECISIONS.md` |
 | `get_git_identity` | Compares active `user.email` against manifest expected email |
 | `verify_github_remote` | Confirms remote origin matches profile boundaries |
 | `get_project_servers` | Lists authorized servers mapped in `project.yaml` |
 | `get_server_status` | Inspects server health and operational policy |
+| `propose_action_plan` | Registers a structured plan before state-changing actions |
+| `get_pending_plans` | Lists proposed action plans awaiting human approval |
+| `record_user_approval` | Records human approval for a proposed action plan |
 | `execute_approved_action`| Executes an action with human confirmation gates |
 
 ---

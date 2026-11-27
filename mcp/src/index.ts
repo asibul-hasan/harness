@@ -66,16 +66,19 @@ server.tool(
 // 2. get_project_context
 server.tool(
   'get_project_context',
-  'Load technical architecture, domain context, and stack configuration for the active project',
+  'Load technical architecture, working STATUS.md, and stack configuration for the active project',
   {},
   async () => {
     try {
       const { context } = getServices();
       const contextFilePath = path.join(context.rootPath, '.agent', 'CONTEXT.md');
-      let documentation = 'No .agent/CONTEXT.md found.';
-      if (fs.existsSync(contextFilePath)) {
-        documentation = fs.readFileSync(contextFilePath, 'utf-8');
-      }
+      const statusFilePath = path.join(context.rootPath, '.agent', 'STATUS.md');
+      const documentation = fs.existsSync(contextFilePath)
+        ? fs.readFileSync(contextFilePath, 'utf-8')
+        : 'No .agent/CONTEXT.md found.';
+      const workingStatus = fs.existsSync(statusFilePath)
+        ? fs.readFileSync(statusFilePath, 'utf-8')
+        : 'No .agent/STATUS.md found.';
 
       return {
         content: [
@@ -86,6 +89,7 @@ server.tool(
                 project_id: context.manifest.project_id,
                 stack: context.manifest.stack,
                 commands: context.manifest.commands,
+                working_status: workingStatus,
                 documentation,
               },
               null,
@@ -103,21 +107,22 @@ server.tool(
   }
 );
 
-// 3. search_project_memory
+// 3. search_project_memory (Index-Then-Read via SQLite FTS5)
 server.tool(
   'search_project_memory',
-  'Search only the active project memory namespace for verified facts, patterns, and rules',
+  'Search only the active project memory namespace via SQLite FTS5 (returns compact summaries; use read_memory for full entry)',
   {
-    query: z.string().describe('Search terms or topic to find in project memory'),
+    query: z.string().describe('Search terms or topic to find in project memory (empty string lists recent entries)'),
     category: z
       .enum(['architecture', 'business_rule', 'coding', 'server', 'decision'])
       .optional()
       .describe('Optional category filter'),
+    limit: z.number().int().min(1).max(50).default(20).describe('Maximum results to return'),
   },
-  async ({ query, category }) => {
+  async ({ query, category, limit }) => {
     try {
       const { memory } = getServices();
-      const entries = memory.searchMemory(query, category);
+      const entries = memory.searchMemory(query, category, limit);
       return {
         content: [
           {
@@ -135,24 +140,71 @@ server.tool(
   }
 );
 
+// 3b. list_memory_index (Compact INDEX.md)
+server.tool(
+  'list_memory_index',
+  'Read the compact INDEX.md catalog of all memories in the active project without loading full bodies',
+  {},
+  async () => {
+    try {
+      const { memory } = getServices();
+      return {
+        content: [{ type: 'text', text: memory.getIndexMarkdown() }],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error reading memory index: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 3c. read_memory (Index-Then-Read step 2)
+server.tool(
+  'read_memory',
+  'Read the full atomic Markdown entry for a specific memory ID in the active project',
+  {
+    id: z.string().describe('Slug identifier of the memory entry to read'),
+  },
+  async ({ id }) => {
+    try {
+      const { memory } = getServices();
+      const entry = memory.readMemory(id);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error reading memory '${id}': ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
 // 4. save_project_memory
 server.tool(
   'save_project_memory',
-  'Save an approved knowledge entry into the active project memory namespace',
+  'Save an approved knowledge entry as an atomic Markdown file and update INDEX.md + FTS5 index',
   {
     id: z.string().describe('Slug identifier for the entry (e.g. auth-token-refresh)'),
     category: z.enum(['architecture', 'business_rule', 'coding', 'server', 'decision']),
+    title: z.string().optional().describe('Human-readable short title'),
+    summary: z.string().optional().describe('One-line summary stored in INDEX.md'),
     information: z.string().describe('The verified knowledge or rule'),
     source: z.string().describe('File path, commit SHA, or documentation citation'),
     confidence: z.enum(['verified', 'assumed', 'pending']).default('verified'),
   },
-  async ({ id, category, information, source, confidence }) => {
+  async ({ id, category, title, summary, information, source, confidence }) => {
     try {
       const { context, memory } = getServices();
       const result = memory.saveMemory({
         id,
         project_id: context.manifest.project_id,
         category,
+        title,
+        summary,
         information,
         source,
         verified_date: new Date().toISOString().split('T')[0],
@@ -165,6 +217,112 @@ server.tool(
     } catch (err: any) {
       return {
         content: [{ type: 'text', text: `Error saving project memory: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 4b. propose_memory (Batch Proposal Queue)
+server.tool(
+  'propose_memory',
+  'Queue a proposed lesson or pattern into .agent/memory/pending-memory.md for batch review at task handoff',
+  {
+    id: z.string().describe('Slug identifier for the proposed entry'),
+    category: z.enum(['architecture', 'business_rule', 'coding', 'server', 'decision']),
+    title: z.string().optional().describe('Short descriptive title'),
+    summary: z.string().optional().describe('One-line summary'),
+    information: z.string().describe('Proposed lesson, bug trap, or pattern'),
+    source: z.string().describe('File path, commit SHA, or command output'),
+    confidence: z.enum(['verified', 'assumed', 'pending']).default('assumed'),
+  },
+  async ({ id, category, title, summary, information, source, confidence }) => {
+    try {
+      const { memory } = getServices();
+      const proposal = memory.proposeMemory({
+        id,
+        category,
+        title,
+        summary,
+        information,
+        source,
+        confidence,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                message: 'Queued memory proposal in .agent/memory/pending-memory.md for batch approval.',
+                proposal,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error proposing memory: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 4c. list_pending_memories
+server.tool(
+  'list_pending_memories',
+  'List all proposed memory entries queued in .agent/memory/pending-memory.md',
+  {},
+  async () => {
+    try {
+      const { memory } = getServices();
+      const proposals = memory.listPendingMemories();
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ count: proposals.length, proposals }, null, 2),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error listing pending memories: ${err.message}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+// 4d. promote_pending_memory
+server.tool(
+  'promote_pending_memory',
+  'Promote approved proposals from .agent/memory/pending-memory.md into atomic permanent memory and FTS5 index',
+  {
+    ids: z
+      .array(z.string())
+      .optional()
+      .describe('Specific proposal IDs to promote (omit or pass empty array to promote all)'),
+  },
+  async ({ ids }) => {
+    try {
+      const { memory } = getServices();
+      const result = memory.promotePendingMemories(ids);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(result, null, 2),
+          },
+        ],
+      };
+    } catch (err: any) {
+      return {
+        content: [{ type: 'text', text: `Error promoting pending memories: ${err.message}` }],
         isError: true,
       };
     }

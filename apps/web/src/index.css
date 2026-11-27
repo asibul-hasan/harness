@@ -1,0 +1,144 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* FORGE AI design tokens — light is the default, .dark overrides */
+:root {
+  --forge-bg: #f7f8fa;
+  --forge-sidebar: #ffffff;
+  --forge-surface: #ffffff;
+  --forge-surface-2: #f0f2f5;
+  --forge-fg: #111827;
+  /* Spec #64748B measured 4.24:1 on surface-2 — nudged darker to meet WCAG AA (4.5:1). */
+  --forge-muted: #5d6b7f;
+  --forge-line: #e5e7eb;
+  --forge-accent: #d97706;
+  --forge-action: #2563eb;
+  --forge-success: #16a34a;
+  --forge-danger: #dc2626;
+  /* Text-on-surface variants of the semantic colors: fills keep the spec values, text uses
+     these so badges and labels pass AA (≥4.5:1) on white and on their tinted backgrounds. */
+  --forge-accent-fg: #a14d06;
+  --forge-action-fg: #1d4ed8;
+  --forge-success-fg: #116b33;
+  --forge-danger-fg: #b91c1c;
+  --forge-action-strong: #2563eb;
+  --forge-hover: rgba(15, 23, 42, 0.05);
+  --forge-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  color-scheme: light;
+}
+
+.dark {
+  --forge-bg: #111827;
+  --forge-sidebar: #172131;
+  --forge-surface: #1f2937;
+  --forge-surface-2: #263548;
+  --forge-fg: #f9fafb;
+  --forge-muted: #9ca3af;
+  --forge-line: #374151;
+  --forge-accent: #f59e0b;
+  --forge-action: #3b82f6;
+  --forge-success: #22c55e;
+  --forge-danger: #ef4444;
+  --forge-accent-fg: #fbbf24;
+  --forge-action-fg: #60a5fa;
+  --forge-success-fg: #4ade80;
+  --forge-danger-fg: #f87171;
+  /* White on #3B82F6 is 3.68:1; filled primary buttons use the deeper blue (5.17:1). */
+  --forge-action-strong: #2563eb;
+  --forge-hover: rgba(255, 255, 255, 0.05);
+  --forge-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px -12px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --color-bg: var(--forge-bg);
+  --color-sidebar: var(--forge-sidebar);
+  --color-surface: var(--forge-surface);
+  --color-surface-2: var(--forge-surface-2);
+  --color-fg: var(--forge-fg);
+  --color-muted: var(--forge-muted);
+  --color-line: var(--forge-line);
+  --color-accent: var(--forge-accent);
+  --color-action: var(--forge-action);
+  --color-success: var(--forge-success);
+  --color-danger: var(--forge-danger);
+  --color-hover: var(--forge-hover);
+  --color-accent-fg: var(--forge-accent-fg);
+  --color-action-fg: var(--forge-action-fg);
+  --color-success-fg: var(--forge-success-fg);
+  --color-danger-fg: var(--forge-danger-fg);
+  --color-action-strong: var(--forge-action-strong);
+  --shadow-card: var(--forge-shadow);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--forge-bg);
+    color: var(--forge-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  :focus-visible {
+    outline: 2px solid var(--forge-action);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--forge-action) 30%, transparent);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--forge-line) transparent;
+  }
+}
+
+@keyframes forge-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes forge-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+@keyframes forge-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-forge-pulse {
+  animation: forge-pulse 1.4s ease-in-out infinite;
+}
+.animate-forge-in {
+  animation: forge-in 0.22s ease-out both;
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--forge-surface-2) 25%, var(--forge-hover) 50%, var(--forge-surface-2) 75%);
+  background-size: 200% 100%;
+  animation: forge-shimmer 1.6s linear infinite;
+  border-radius: 6px;
+}

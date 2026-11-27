@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKBENCH_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+WORKBENCH_ROOT="${WORKBENCH_HOME:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 
 echo "=========================================================="
 echo " Personal AI Engineering Workbench: Antigravity Agent Setup"
@@ -60,7 +60,7 @@ cat << EOF > "${PLUGIN_TARGET_DIR}/plugin.json"
 EOF
 
 # 4. Create Skill
-cat << 'EOF' > "${PLUGIN_TARGET_DIR}/skills/workbench/SKILL.md"
+cat << EOF > "${PLUGIN_TARGET_DIR}/skills/workbench/SKILL.md"
 ---
 name: personal-ai-engineering-workbench
 description: >-
@@ -74,15 +74,18 @@ description: >-
 Use this skill to navigate, scaffold, verify, and operate isolated project environments.
 
 ## 1. Project Verification
-Run: /home/asibul/app/features/mcp/personal-ai-engineering-workbench/scripts/verify-project.sh
+Run: ${WORKBENCH_ROOT}/scripts/verify-project.sh
 Or use the agent-workspace-mcp tool: get_active_project.
 
 ## 2. Project Scaffolding
-- Office: /home/asibul/app/features/mcp/personal-ai-engineering-workbench/scripts/create-project.sh --profile office --name <name>
-- Personal: /home/asibul/app/features/mcp/personal-ai-engineering-workbench/scripts/create-project.sh --profile personal --name <name>
+- Office: ${WORKBENCH_ROOT}/scripts/create-project.sh --profile office --name <name>
+- Personal: ${WORKBENCH_ROOT}/scripts/create-project.sh --profile personal --name <name>
 
 ## 3. Memory & Server Tools
-Use agent-workspace-mcp tools for search_project_memory, save_project_memory, and get_server_status.
+Use agent-workspace-mcp tools:
+- Index-Then-Read: list_memory_index, search_project_memory, read_memory
+- Batch queue: propose_memory, list_pending_memories, promote_pending_memory
+- Direct save & server: save_project_memory, get_server_status
 EOF
 
 # 5. Install SessionStart Hooks

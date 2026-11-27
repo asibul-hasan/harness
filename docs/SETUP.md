@@ -5,10 +5,11 @@ Step-by-step instructions for installing and running the Personal AI Engineering
 ---
 
 ## Step 1: Clone the Repository
-Clone this workbench to your preferred central tooling location:
+Clone this workbench to your preferred central tooling location and export `WORKBENCH_HOME`:
 ```bash
 git clone <your-private-workbench-repo> ~/Development/personal-ai-engineering-workbench
 cd ~/Development/personal-ai-engineering-workbench
+export WORKBENCH_HOME="$(pwd)"
 ```
 
 ---
@@ -66,6 +67,39 @@ If you already have a repository (e.g. in `~/Pridebook` or `~/app/features/aidly
 Navigate to the project and run the 8-point identity verifier:
 ```bash
 cd ~/app/features/aidly
-/home/asibul/app/features/mcp/personal-ai-engineering-workbench/scripts/verify-project.sh
+"${WORKBENCH_HOME}/scripts/verify-project.sh"
 ```
 Once all 8 checks pass, launch your AI agent with confidence!
+
+---
+
+## Step 6: Launch Aidly AI Harness UI (Windows & Ubuntu 26.04 LTS)
+
+Aidly AI bundles the local harness daemon (`apps/daemon`) and React frontend (`apps/web`) directly in this portable repository.
+
+### Ubuntu 26.04 LTS / Linux Setup
+```bash
+# Node.js 20.19+ or Node 24 LTS required
+node -v
+
+# Install dependencies once from repository root
+npm install
+
+# Start both Aidly AI Daemon (:4310) and Vite UI (:5173)
+./scripts/start-harness.sh dev
+# Or via the unified CLI:
+./scripts/workbench ui dev
+```
+
+For production single-process serving (daemon serves built static assets on `http://127.0.0.1:4310`):
+```bash
+./scripts/start-harness.sh prod
+```
+
+### Windows Setup (PowerShell)
+```powershell
+npm install
+npm run dev
+```
+
+> **Local LLM Note:** If Ollama is running on `http://127.0.0.1:11434`, Aidly AI automatically discovers installed Ollama models. Optional cloud API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) can be placed in a gitignored `.env` file or added in **Settings → AI providers**.
