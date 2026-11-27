@@ -93,14 +93,19 @@ Before staging, committing, or pushing code:
 
 ---
 
-## 9. Mandatory Plan-First Human Approval Gate
-Before processing or executing any state-changing, destructive, configuration-altering, deployment, or server-mutating task:
-1. **Formulate Structured Action Plan:** The agent or MCP server must generate a concrete plan detailing:
-   - **Target:** Affected server, file, container, or service.
-   - **Why (Intent & Impact):** Motivation, intended objective, and why the action is necessary.
-   - **How (Methodology & Steps):** Exact command list, configuration modifications, or script executions.
-   - **Risk Assessment:** Potential side effects, service downtime, or state loss.
-   - **Rollback Plan:** Specific procedure to revert changes if the operation fails.
-2. **Present Plan to Human:** Surface the plan clearly to the user (e.g. via an interactive plan artifact or prompt).
-3. **Await Explicit Confirmation:** Mutating operations (`execute_approved_action`, remote service modifications, container terminations, migrations) remain **STRICTLY BLOCKED** until the user explicitly approves (`"Approved"`, clicking Proceed, or `record_user_approval`).
-4. **Enforce State Validation:** If a plan is rejected or unapproved, the action must immediately abort with zero modifications to the system.
+## 9. Tiered Approval & Educational Execution Workflow
+Operating modes determine when human approval is required:
+- **Critical Approval Only (Default):** Normal development, refactoring, local file edits, building, testing, and non-destructive tasks proceed autonomously without blocking tool popups. Formal approval gates (`propose_action_plan` / `execute_approved_action`) are reserved strictly for **Critical & Destructive Actions**:
+  - Live remote server commands, container terminations, or service restarts.
+  - Destructive database migrations (`DROP TABLE`, truncations, irreversible data loss).
+  - Production deployments or secret/credential rotations.
+- **Full Access Mode:** Autonomous execution across all development and workflow tasks.
+
+### Interaction & Educational Cadence
+1. **Pre-Execution Plan in Chat:** Before making modifications, state the plan clearly in plain chat text:
+   > *"Here is what I will do (Plan): 1... 2... 3..."*
+2. **Execute Seamlessly:** Carry out the approved or non-critical steps smoothly.
+3. **Post-Execution Educational Debrief ("Teach Me" Mode):** After completing the task, explain the work in a simple, pedagogical breakdown that teaches the developer:
+   - **What & How:** What changed and how it functions under the hood.
+   - **Why:** The architectural reason or design trade-off behind this approach.
+   - **Key Lesson / Takeaway:** A concise engineering concept or best practice to remember.
