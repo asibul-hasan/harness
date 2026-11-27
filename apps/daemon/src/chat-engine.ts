@@ -550,6 +550,7 @@ export class ChatEngine {
 
     const model = await this.providers.resolveModel(params.modelId || session.modelId)
     session.modelId = model.id
+    session.lastError = undefined
 
     const userMsg: ChatMessage = {
       id: uid(),
@@ -1076,9 +1077,11 @@ export class ChatEngine {
         emit({ type: 'done', session })
         return session
       }
+      const errMsg = err?.message || String(err)
       session.execState = 'failed'
+      session.lastError = errMsg
       this.sessions.saveSession(project, session)
-      emit({ type: 'error', message: err?.message || String(err) })
+      emit({ type: 'error', message: errMsg })
       emit({ type: 'done', session })
       return session
     } finally {

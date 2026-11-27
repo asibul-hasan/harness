@@ -231,6 +231,7 @@ export interface ChatSession {
   profile: 'office' | 'personal'
   modelId: string
   execState: ExecState
+  lastError?: string
   createdAt: string
   updatedAt: string
   messages: ChatMessage[]

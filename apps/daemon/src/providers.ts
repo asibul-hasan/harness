@@ -150,7 +150,19 @@ const OPENAI_SKIP_PATTERN =
   /^(text-embedding|dall-e|gpt-image|chatgpt-image|tts-|whisper-|omni-moderation|text-moderation|sora-|babbage-|davinci-)|-(embedding|moderation|audio|realtime|transcribe|search)|^chatgpt-4o-latest$|^gpt-3\.5/i
 const GOOGLE_SKIP_PATTERN =
   /(imagen|veo|embedding|aqa|lyria|tts|native-audio|robotics|computer-use|image-preview|-image\b|^nano-banana|^deep-research|^learnlm|^gemini-1\.0|-customtools\b)/i
-const GEMINI_SCHEMA_UNSUPPORTED = new Set(['$schema', 'additionalProperties', 'default', '$id', '$defs', 'definitions'])
+const GEMINI_SCHEMA_ALLOWED = new Set([
+  'type',
+  'description',
+  'format',
+  'enum',
+  'properties',
+  'required',
+  'items',
+  'minItems',
+  'maxItems',
+  'nullable',
+])
+const GEMINI_FORMAT_ALLOWED = new Set(['enum', 'date-time', 'date', 'float', 'double', 'int32', 'int64', 'byte'])
 const SNAPSHOT_SUFFIX_PATTERN =
   /(?:-preview-\d{2}-\d{2}|-preview|-exp(?:-\d+)?|-latest|-00\d|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4})$/i
 
@@ -201,10 +213,20 @@ function sanitizeGeminiSchema(node: unknown, isRoot = true): unknown {
   const src = node as Record<string, unknown>
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(src)) {
-    if (GEMINI_SCHEMA_UNSUPPORTED.has(k)) continue
+    if (!GEMINI_SCHEMA_ALLOWED.has(k)) continue
     if (k === 'type' && Array.isArray(v)) {
       const nonNull = v.find((t) => typeof t === 'string' && t !== 'null')
       if (nonNull) out.type = nonNull
+      if (v.includes('null')) out.nullable = true
+      continue
+    }
+    if (k === 'format') {
+      if (typeof v === 'string' && GEMINI_FORMAT_ALLOWED.has(v)) out.format = v
+      continue
+    }
+    if (k === 'enum' && Array.isArray(v)) {
+      const strEnum = v.filter((x) => typeof x === 'string')
+      if (strEnum.length > 0) out.enum = strEnum
       continue
     }
     if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
@@ -218,8 +240,25 @@ function sanitizeGeminiSchema(node: unknown, isRoot = true): unknown {
       }
       continue
     }
-    const cleaned = sanitizeGeminiSchema(v, false)
-    if (cleaned !== undefined) out[k] = cleaned
+    if (k === 'items') {
+      const cleanedItems = sanitizeGeminiSchema(v, false)
+      out.items = cleanedItems ?? { type: 'string' }
+      continue
+    }
+    if (k === 'required' && Array.isArray(v)) {
+      out.required = v.filter((x) => typeof x === 'string')
+      continue
+    }
+    out[k] = v
+  }
+  if (out.type === 'array' && !out.items) {
+    out.items = { type: 'string' }
+  }
+  if (Array.isArray(out.required)) {
+    const propsObj = (out.properties as Record<string, unknown> | undefined) || {}
+    const filtered = (out.required as string[]).filter((reqKey) => reqKey in propsObj)
+    if (filtered.length > 0) out.required = filtered
+    else delete out.required
   }
   if (out.type === 'object' && (!out.properties || Object.keys(out.properties as object).length === 0)) {
     delete out.required
@@ -329,7 +368,13 @@ export class ProviderRegistry {
     try {
       const parsed = JSON.parse(rawText) as { error?: { message?: string }; message?: string }
       const msg = parsed?.error?.message || parsed?.message
-      if (msg) return `${providerLabel} HTTP ${status}: ${msg}`
+      if (msg) {
+        const quotaHint =
+          providerLabel === 'Google Gemini' && status === 429
+            ? ' (Google AI Pro web subscriptions are separate from Gemini Developer API billing; try a free-tier Flash model like gemini-2.5-flash or link Cloud Billing in Google AI Studio.)'
+            : ''
+        return `${providerLabel} HTTP ${status}: ${msg}${quotaHint}`
+      }
     } catch {
       // Ignore parse failures
     }

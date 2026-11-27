@@ -67,7 +67,7 @@ export function Chat() {
     if (!s.daemonConnected || !s.activeSession) return
     setLiveMsgs(s.activeSession.messages)
     setLiveState(s.activeSession.execState)
-    setStreamErr(null)
+    setStreamErr(s.activeSession.execState === 'failed' ? (s.activeSession.lastError || null) : null)
   }, [s.daemonConnected, s.activeSession])
 
   const msgs = s.daemonConnected ? liveMsgs : mockMsgs
@@ -108,6 +108,9 @@ export function Chat() {
       } else if (ev.type === 'done') {
         setLiveMsgs(ev.session.messages)
         setLiveState(ev.session.execState)
+        if (ev.session.execState === 'failed' && ev.session.lastError) {
+          setStreamErr(ev.session.lastError)
+        }
       }
       s.handleSessionSyncFromStream(ev)
     },

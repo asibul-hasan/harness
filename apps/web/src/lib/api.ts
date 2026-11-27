@@ -280,6 +280,7 @@ export interface LiveSession {
   profile: 'office' | 'personal'
   modelId: string
   execState: ExecState
+  lastError?: string
   createdAt: string
   updatedAt: string
   messages: Array<Msg & { createdAt?: string }>

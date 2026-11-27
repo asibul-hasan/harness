@@ -729,17 +729,25 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/v1beta/models/gemini-2.5-flash:streamGenerateContent') {
+        const allowedKeys = new Set(['type', 'description', 'format', 'enum', 'properties', 'required', 'items', 'minItems', 'maxItems', 'nullable'])
+        const checkSchema = (node: any) => {
+          if (!node || typeof node !== 'object') return
+          for (const k of Object.keys(node)) {
+            if (!allowedKeys.has(k)) seenDeclIssues += 1
+          }
+          if (node.type === 'object' && (!node.properties || Object.keys(node.properties).length === 0)) {
+            seenDeclIssues += 1
+          }
+          if (node.properties) {
+            for (const v of Object.values(node.properties)) checkSchema(v)
+          }
+          if (node.items) checkSchema(node.items)
+        }
         const parsed = JSON.parse(bodyStr) as {
           tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: Record<string, unknown> }> }>
         }
         for (const decl of parsed.tools?.[0]?.functionDeclarations || []) {
-          const p = decl.parameters as any
-          if (p) {
-            if ('$schema' in p || 'additionalProperties' in p) seenDeclIssues += 1
-            if (p.type === 'object' && (!p.properties || Object.keys(p.properties).length === 0)) {
-              seenDeclIssues += 1
-            }
-          }
+          if (decl.parameters) checkSchema(decl.parameters)
         }
         turnRound += 1
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
@@ -775,6 +783,11 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
           )
         }
         res.end()
+        return
+      }
+      if (req.method === 'POST' && reqUrl.pathname === '/v1beta/models/gemini-2.5-pro:streamGenerateContent') {
+        res.writeHead(429, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 0' } }))
         return
       }
       res.writeHead(404).end()
@@ -877,6 +890,30 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     const sse = await turnRes.text()
     expect(seenDeclIssues).toBe(0)
     expect(sse).toContain('Listed repository files using Gemini 2.5 Flash.')
+
+    // Verify Pro 429 quota error surfaces actionable billing hint and persists session.lastError
+    const proChatRes = await fetch(`${baseUrl}/api/chats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: 'gemini-pro' }),
+    })
+    const { session: proSession } = (await proChatRes.json()) as any
+    const proTurnRes = await fetch(`${baseUrl}/api/chats/${proSession.id}/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'Hello',
+        mode: 'Agent',
+        permMode: 'Ask every time',
+        modelId: 'gemini-pro',
+      }),
+    })
+    const proSse = await proTurnRes.text()
+    expect(proSse).toContain('Google Gemini HTTP 429')
+    expect(proSse).toContain('Google AI Pro web subscriptions')
+    const savedPro = await (await fetch(`${baseUrl}/api/chats/${proSession.id}`)).json() as any
+    expect(savedPro.session.execState).toBe('failed')
+    expect(savedPro.session.lastError).toContain('Google Gemini HTTP 429')
   }, 35000)
 
   it('dynamically discovers models for OpenAI, Anthropic, and Ollama and handles 401 key errors cleanly', async () => {
