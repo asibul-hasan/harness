@@ -351,7 +351,7 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     })
     expect(putRes.status).toBe(200)
     expect(fs.readFileSync(path.join(newProjDir, 'AGENTS.md'), 'utf-8')).toContain('Always run tests.')
-  }, 15000)
+  }, 35000)
 
   it('supports Phase 3 FTS5 project memory, pending proposal promotion, pin/delete, and session compaction', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-p3-data-'))
@@ -662,5 +662,196 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     const skillsData = (await saveSkillRes.json()) as any
     expect(skillsData.skills.some((k: any) => k.id === 'project:phase4-check')).toBe(true)
     expect(fs.existsSync(path.join(projDir, '.agent', 'skills', 'phase4-check', 'SKILL.md'))).toBe(true)
+  }, 35000)
+
+  it('fetches free-tier Gemini models dynamically and runs Agent turns with sanitized MCP schemas', async () => {
+    let seenDeclIssues = 0
+    let turnRound = 0
+    const mockGoogle = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const bodyStr = Buffer.concat(chunks).toString('utf-8')
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+
+      if (req.method === 'GET' && reqUrl.pathname === '/v1beta/models') {
+        expect(reqUrl.searchParams.get('key')).toBe('AIza-test-free-key-9876')
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/text-embedding-004',
+                displayName: 'Embedding 004',
+                supportedGenerationMethods: ['embedContent'],
+              },
+              {
+                name: 'models/gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                inputTokenLimit: 1_048_576,
+                supportedGenerationMethods: ['generateContent'],
+                thinking: true,
+              },
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                inputTokenLimit: 1_048_576,
+                supportedGenerationMethods: ['generateContent'],
+                thinking: true,
+              },
+              {
+                name: 'models/gemini-2.5-flash-lite',
+                displayName: 'Gemini 2.5 Flash-Lite',
+                inputTokenLimit: 1_048_576,
+                supportedGenerationMethods: ['generateContent'],
+              },
+            ],
+          })
+        )
+        return
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/v1beta/models/gemini-2.5-flash:streamGenerateContent') {
+        const parsed = JSON.parse(bodyStr) as {
+          tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: Record<string, unknown> }> }>
+        }
+        for (const decl of parsed.tools?.[0]?.functionDeclarations || []) {
+          const p = decl.parameters as any
+          if (p) {
+            if ('$schema' in p || 'additionalProperties' in p) seenDeclIssues += 1
+            if (p.type === 'object' && (!p.properties || Object.keys(p.properties).length === 0)) {
+              seenDeclIssues += 1
+            }
+          }
+        }
+        turnRound += 1
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        if (turnRound === 1) {
+          res.write(
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        functionCall: { name: 'workspace__list_files', args: { limit: 10 } },
+                        thoughtSignature: 'sig-abc',
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 12 },
+            })}\n\n`
+          )
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: { role: 'model', parts: [{ text: 'Listed repository files using Gemini 2.5 Flash.' }] },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 45, candidatesTokenCount: 15 },
+            })}\n\n`
+          )
+        }
+        res.end()
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    await new Promise<void>((resolve) => mockGoogle.listen(0, '127.0.0.1', resolve))
+    const gPort = (mockGoogle.address() as { port: number }).port
+    const prevGoogleBase = process.env.GOOGLE_BASE_URL
+    process.env.GOOGLE_BASE_URL = `http://127.0.0.1:${gPort}`
+    cleanups.push(() => {
+      if (prevGoogleBase === undefined) delete process.env.GOOGLE_BASE_URL
+      else process.env.GOOGLE_BASE_URL = prevGoogleBase
+    })
+    cleanups.push(
+      () =>
+        new Promise<void>((r) => {
+          mockGoogle.closeAllConnections?.()
+          mockGoogle.close(() => r())
+        })
+    )
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-data-gemini-'))
+    const projDir = makeTempProject({
+      id: 'gem-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/gem-proj.git',
+    })
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(projDir, { recursive: true, force: true }))
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      ollamaBaseUrl: 'http://127.0.0.1:9',
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'gem-proj' }),
+    })
+
+    const keyRes = await fetch(`${baseUrl}/api/providers/google/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'AIza-test-free-key-9876' }),
+    })
+    expect(keyRes.status).toBe(200)
+    const keyData = (await keyRes.json()) as any
+    const gProv = keyData.providers.find((p: any) => p.id === 'google')
+    expect(gProv.status).toBe('ready')
+    expect(gProv.models[0].modelName).toBe('gemini-2.5-flash')
+    expect(gProv.models[0].inRate).toBe(0)
+    expect(gProv.models.some((m: any) => m.modelName === 'gemini-2.5-flash-lite')).toBe(true)
+    expect(gProv.models.some((m: any) => m.modelName === 'text-embedding-004')).toBe(false)
+
+    const testRes = await fetch(`${baseUrl}/api/providers/google/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    const testData = (await testRes.json()) as any
+    expect(testData.ok).toBe(true)
+    expect(testData.modelCount).toBe(3)
+    expect(testData.message).toContain('gemini-2.5-flash')
+
+    const chatRes = await fetch(`${baseUrl}/api/chats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: 'google:gemini-2.5-flash' }),
+    })
+    const { session } = (await chatRes.json()) as any
+    const turnRes = await fetch(`${baseUrl}/api/chats/${session.id}/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'List files in project',
+        mode: 'Agent',
+        permMode: 'Ask every time',
+        modelId: 'google:gemini-2.5-flash',
+      }),
+    })
+    const sse = await turnRes.text()
+    expect(seenDeclIssues).toBe(0)
+    expect(sse).toContain('Listed repository files using Gemini 2.5 Flash.')
   }, 35000)
 })

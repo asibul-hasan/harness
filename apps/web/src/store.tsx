@@ -430,9 +430,20 @@ function useStoreValue(testSeed?: StoreTestSeed) {
     [daemonConnected]
   )
 
+  const refreshProviders = useCallback(async (force = true) => {
+    const res = await api.getProviders(force)
+    setLiveProviders(res.providers)
+    setLiveModels(res.models)
+    return res
+  }, [])
+
   const testProviderConnection = useCallback(
-    (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) =>
-      api.testProvider(providerId, apiKey, endpoint),
+    async (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) => {
+      const res = await api.testProvider(providerId, apiKey, endpoint)
+      if (res.providers) setLiveProviders(res.providers)
+      if (res.models) setLiveModels(res.models)
+      return res
+    },
     []
   )
 
@@ -890,6 +901,7 @@ function useStoreValue(testSeed?: StoreTestSeed) {
     removeMcpServer,
     updateMcpToolPref,
     updatePermissionsPolicy,
+    refreshProviders,
     testProviderConnection,
     saveProviderKey,
     deleteProviderKey,

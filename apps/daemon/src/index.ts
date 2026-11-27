@@ -375,7 +375,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
 
       // Providers & API Keys (never echoes key back)
       if (req.method === 'GET' && pathname === '/api/providers') {
-        const data = await providers.listProvidersAndModels()
+        const refresh = url.searchParams.get('refresh') === '1'
+        const data = await providers.listProvidersAndModels(refresh)
         sendJson(res, 200, data)
         return
       }
@@ -385,7 +386,7 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         const providerId = keyMatch[1] as ProviderId
         const body = await readJsonBody(req)
         const result = providers.saveProviderKey(providerId, String(body.apiKey || ''))
-        const data = await providers.listProvidersAndModels()
+        const data = await providers.listProvidersAndModels(true)
         sendJson(res, 200, { ...result, ...data })
         return
       }
@@ -393,7 +394,7 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
       if (req.method === 'DELETE' && keyMatch) {
         const providerId = keyMatch[1] as ProviderId
         providers.deleteProviderKey(providerId)
-        const data = await providers.listProvidersAndModels()
+        const data = await providers.listProvidersAndModels(true)
         sendJson(res, 200, data)
         return
       }
@@ -407,7 +408,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           body.apiKey ? String(body.apiKey) : undefined,
           body.endpoint ? String(body.endpoint) : undefined
         )
-        sendJson(res, 200, testRes)
+        const data = await providers.listProvidersAndModels(!body.apiKey)
+        sendJson(res, 200, { ...testRes, ...data })
         return
       }
 

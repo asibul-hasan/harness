@@ -134,6 +134,7 @@ function Providers() {
   const [overrides, setOverrides] = useState<Record<string, { keyHint?: string | null; status?: LiveProvider['status'] }>>({})
   const [editing, setEditing] = useState<LiveProvider | null>(null)
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [ollamaUrl, setOllamaUrl] = useState(() => s.liveSettings?.ollamaBaseUrl || 'http://127.0.0.1:11434')
 
   useEffect(() => {
@@ -150,6 +151,30 @@ function Providers() {
 
   return (
     <div className="space-y-4">
+      {s.daemonConnected && (
+        <div className="flex items-center justify-between rounded-xl border border-line bg-surface-2/60 px-4 py-2.5 text-[12.5px]">
+          <span className="text-muted">Fetch live models (including free-tier Gemini Flash &amp; local Ollama tags) using your saved credentials.</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={refreshing}
+            onClick={async () => {
+              setRefreshing(true)
+              try {
+                const res = await s.refreshProviders(true)
+                setOverrides({})
+                s.toast(`Refreshed providers · ${res.models.length} models loaded`, 'success')
+              } catch (err: any) {
+                s.toast(err?.message || 'Failed refreshing providers', 'danger')
+              } finally {
+                setRefreshing(false)
+              }
+            }}
+          >
+            Refresh models
+          </Button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-4">
         {s.liveProviders.map((lp) => {
           const ov = overrides[lp.id]
@@ -245,13 +270,30 @@ function Providers() {
         <CredentialDialog
           provider={editing}
           onClose={() => setEditing(null)}
-          onSave={(hint, rawKey) => {
-            const id = editing!.id
+          onSave={async (hint, rawKey) => {
+            const target = editing!
+            const id = target.id
             if (s.daemonConnected && (id === 'openai' || id === 'anthropic' || id === 'google')) {
-              void s.saveProviderKey(id, rawKey)
+              try {
+                const res = await s.saveProviderKey(id, rawKey)
+                setOverrides((prev) => {
+                  const next = { ...prev }
+                  delete next[id]
+                  return next
+                })
+                const updated = res.providers.find((p) => p.id === id)
+                if (updated?.note) {
+                  s.toast(`${target.name} key saved (${updated.note})`, updated.status === 'error' ? 'danger' : 'neutral')
+                } else {
+                  s.toast(`${target.name} key saved · ${updated?.models.length ?? 0} models available`, 'success')
+                }
+              } catch (err: any) {
+                s.toast(err?.message || `Failed saving ${target.name} key`, 'danger')
+              }
+              return
             }
             setOverrides((prev) => ({ ...prev, [id]: { keyHint: hint, status: 'connected' } }))
-            s.toast(`${editing!.name} key saved to keychain`, 'success')
+            s.toast(`${target.name} key saved to keychain`, 'success')
           }}
         />
       </div>
@@ -316,8 +358,8 @@ function Models() {
                     <td className="px-3">{cell(caps.includes('vision'))}</td>
                     <td className="px-3">{cell(caps.includes('reasoning'))}</td>
                     <td className="px-3">{cell(caps.includes('cache'))}</td>
-                    <td className="px-3 font-mono">{m.inRate ? `$${m.inRate}` : 'local'}</td>
-                    <td className="px-3 font-mono">{m.outRate ? `$${m.outRate}` : 'local'}</td>
+                    <td className="px-3 font-mono">{m.inRate ? `$${m.inRate}` : ('local' in m && m.local) || m.provider === 'Ollama' || m.provider === 'Ollama (local)' ? 'local' : 'free'}</td>
+                    <td className="px-3 font-mono">{m.outRate ? `$${m.outRate}` : ('local' in m && m.local) || m.provider === 'Ollama' || m.provider === 'Ollama (local)' ? 'local' : 'free'}</td>
                   </tr>
                 )
               })}

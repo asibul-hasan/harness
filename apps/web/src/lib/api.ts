@@ -515,6 +515,10 @@ export const api = {
       { decision, sessionId, stream: true },
       onEvent
     ),
+  getProviders: (refresh = false) =>
+    jsonFetch<{ providers: LiveProvider[]; models: WorkbenchBootstrap['models'] }>(
+      `/api/providers${refresh ? '?refresh=1' : ''}`
+    ),
   saveProviderKey: (providerId: 'openai' | 'anthropic' | 'google', apiKey: string) =>
     jsonFetch<{ keyHint: string | null; providers: LiveProvider[]; models: WorkbenchBootstrap['models'] }>(
       `/api/providers/${providerId}/key`,
@@ -526,7 +530,14 @@ export const api = {
       { method: 'DELETE' }
     ),
   testProvider: (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) =>
-    jsonFetch<{ ok: boolean; latencyMs: number; modelCount: number; message: string }>(
+    jsonFetch<{
+      ok: boolean
+      latencyMs: number
+      modelCount: number
+      message: string
+      providers?: LiveProvider[]
+      models?: WorkbenchBootstrap['models']
+    }>(
       `/api/providers/${providerId}/test`,
       { method: 'POST', body: JSON.stringify({ apiKey, endpoint }) }
     ),

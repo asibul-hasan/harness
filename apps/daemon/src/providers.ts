@@ -16,18 +16,18 @@ export type LlmConversationItem =
   | {
       role: 'assistant'
       content: string
-      toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>
+      toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string }>
     }
   | { role: 'tool'; toolCallId: string; name: string; content: string }
 
 export interface StreamTurnResult {
   text: string
   reasoning: string
-  toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>
+  toolCalls: Array<{ id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string }>
   usage: { input: number; output: number; cached: number; reasoning: number }
 }
 
-const CLOUD_MODELS: ModelInfo[] = [
+const STATIC_CLOUD_MODELS: ModelInfo[] = [
   {
     id: 'gpt-5',
     providerId: 'openai',
@@ -50,6 +50,42 @@ const CLOUD_MODELS: ModelInfo[] = [
     outRate: 15,
     caps: ['tools', 'vision', 'cache'],
   },
+]
+
+const GOOGLE_FALLBACK_MODELS: ModelInfo[] = [
+  {
+    id: 'google:gemini-2.5-flash',
+    providerId: 'google',
+    provider: 'Google',
+    modelName: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
+    ctx: 1_000_000,
+    inRate: 0,
+    outRate: 0,
+    caps: ['tools', 'vision', 'reasoning', 'cache'],
+  },
+  {
+    id: 'google:gemini-2.5-flash-lite',
+    providerId: 'google',
+    provider: 'Google',
+    modelName: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
+    ctx: 1_000_000,
+    inRate: 0,
+    outRate: 0,
+    caps: ['tools', 'vision', 'cache'],
+  },
+  {
+    id: 'google:gemini-2.0-flash',
+    providerId: 'google',
+    provider: 'Google',
+    modelName: 'gemini-2.0-flash',
+    label: 'Gemini 2.0 Flash',
+    ctx: 1_000_000,
+    inRate: 0,
+    outRate: 0,
+    caps: ['tools', 'vision', 'cache'],
+  },
   {
     id: 'gemini-pro',
     providerId: 'google',
@@ -59,9 +95,69 @@ const CLOUD_MODELS: ModelInfo[] = [
     ctx: 1_000_000,
     inRate: 1.25,
     outRate: 10,
-    caps: ['tools', 'vision', 'reasoning'],
+    caps: ['tools', 'vision', 'reasoning', 'cache'],
   },
 ]
+
+const GOOGLE_SKIP_PATTERN = /(imagen|veo|embedding|aqa|lyria|tts|native-audio|robotics|computer-use-preview)/i
+const GEMINI_SCHEMA_UNSUPPORTED = new Set(['$schema', 'additionalProperties', 'default', '$id', '$defs', 'definitions'])
+
+function sanitizeGeminiSchema(node: unknown, isRoot = true): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeGeminiSchema(item, false))
+  }
+  if (!node || typeof node !== 'object') {
+    return node
+  }
+  const src = node as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (GEMINI_SCHEMA_UNSUPPORTED.has(k)) continue
+    if (k === 'type' && Array.isArray(v)) {
+      const nonNull = v.find((t) => typeof t === 'string' && t !== 'null')
+      if (nonNull) out.type = nonNull
+      continue
+    }
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const cleanedProps: Record<string, unknown> = {}
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        const cleaned = sanitizeGeminiSchema(pv, false)
+        if (cleaned !== undefined) cleanedProps[pk] = cleaned
+      }
+      if (Object.keys(cleanedProps).length > 0) {
+        out.properties = cleanedProps
+      }
+      continue
+    }
+    const cleaned = sanitizeGeminiSchema(v, false)
+    if (cleaned !== undefined) out[k] = cleaned
+  }
+  if (out.type === 'object' && (!out.properties || Object.keys(out.properties as object).length === 0)) {
+    delete out.required
+    if (isRoot) return undefined
+    return {
+      type: 'string',
+      description: typeof out.description === 'string' ? out.description : 'JSON object',
+    }
+  }
+  return out
+}
+
+function googleModelPriority(modelName: string): number {
+  const lower = modelName.toLowerCase()
+  if (lower === 'gemini-2.5-flash') return 0
+  if (lower === 'gemini-2.5-flash-lite') return 1
+  if (lower === 'gemini-2.0-flash') return 2
+  if (lower === 'gemini-2.0-flash-lite') return 3
+  if (lower === 'gemini-2.5-pro') return 20
+  let score = 40
+  if (lower.startsWith('gemini-') && lower.includes('flash-lite')) score = 6
+  else if (lower.startsWith('gemini-') && lower.includes('flash')) score = 8
+  else if (lower.startsWith('gemini-') && lower.includes('pro')) score = 24
+  else if (lower.startsWith('gemma-')) score = 70
+  if (/(preview|exp|experimental|-00\d$|-\d{4,}$)/.test(lower)) score += 12
+  return score
+}
 
 const FALLBACK_OLLAMA_MODEL: ModelInfo = {
   id: 'ollama:qwen3-coder',
@@ -78,6 +174,13 @@ const FALLBACK_OLLAMA_MODEL: ModelInfo = {
 
 export class ProviderRegistry {
   private keysFile: string
+  private googleCache: {
+    keyHint: string
+    fetchedAt: number
+    models: ModelInfo[]
+    statusError?: boolean
+    error?: string
+  } | null = null
 
   constructor(
     private config: DaemonConfig,
@@ -88,6 +191,99 @@ export class ProviderRegistry {
 
   private getOllamaUrl(): string {
     return (this.settingsStore?.getSettings().ollamaBaseUrl || this.config.ollamaBaseUrl).replace(/\/$/, '')
+  }
+
+  private getGoogleBaseUrl(): string {
+    return (process.env.GOOGLE_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '')
+  }
+
+  private static parseGoogleErrorMessage(rawText: string, status: number): string {
+    try {
+      const parsed = JSON.parse(rawText) as { error?: { message?: string; status?: string } }
+      if (parsed?.error?.message) {
+        return `Google Gemini HTTP ${status}: ${parsed.error.message}`
+      }
+    } catch {
+      // Ignore parse failures
+    }
+    return `Google Gemini HTTP ${status}`
+  }
+
+  private static mapGoogleModel(raw: {
+    name?: string
+    displayName?: string
+    inputTokenLimit?: number
+    thinking?: boolean
+  }): ModelInfo | null {
+    const rawName = String(raw.name || '').trim()
+    const modelName = rawName.replace(/^models\//, '')
+    if (!modelName) return null
+    if (!/^(gemini|gemma)-/i.test(modelName)) return null
+    if (GOOGLE_SKIP_PATTERN.test(modelName)) return null
+
+    const lower = modelName.toLowerCase()
+    const isGemini = lower.startsWith('gemini-')
+    const isPro = isGemini && /\bpro\b/i.test(lower) && !lower.includes('flash')
+    const hasReasoning =
+      raw.thinking === true || isPro || /2\.5|3\.|thinking/i.test(lower)
+
+    const caps: string[] = []
+    if (isGemini) caps.push('tools', 'vision', 'cache')
+    else if (/gemma-3/i.test(lower)) caps.push('vision')
+    if (hasReasoning) caps.push('reasoning')
+
+    return {
+      id: modelName === 'gemini-2.5-pro' ? 'gemini-pro' : `google:${modelName}`,
+      providerId: 'google',
+      provider: 'Google',
+      modelName,
+      label: raw.displayName?.trim() || modelName,
+      ctx: typeof raw.inputTokenLimit === 'number' && raw.inputTokenLimit > 0 ? raw.inputTokenLimit : 1_000_000,
+      inRate: isPro ? 1.25 : 0,
+      outRate: isPro ? 10 : 0,
+      caps,
+    }
+  }
+
+  private async listLiveGoogleModelsRaw(
+    apiKey: string,
+    signal?: AbortSignal
+  ): Promise<Array<{ name?: string; displayName?: string; inputTokenLimit?: number; supportedGenerationMethods?: string[]; thinking?: boolean }>> {
+    const base = this.getGoogleBaseUrl()
+    const collected: Array<{
+      name?: string
+      displayName?: string
+      inputTokenLimit?: number
+      supportedGenerationMethods?: string[]
+      thinking?: boolean
+    }> = []
+    let pageToken = ''
+
+    for (let page = 0; page < 3; page++) {
+      const qs = new URLSearchParams({ pageSize: '100', key: apiKey })
+      if (pageToken) qs.set('pageToken', pageToken)
+      const res = await fetch(`${base}/v1beta/models?${qs.toString()}`, { signal })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '')
+        const err = new Error(ProviderRegistry.parseGoogleErrorMessage(errText, res.status)) as Error & { status?: number }
+        err.status = res.status
+        throw err
+      }
+      const data = (await res.json()) as {
+        models?: Array<{
+          name?: string
+          displayName?: string
+          inputTokenLimit?: number
+          supportedGenerationMethods?: string[]
+          thinking?: boolean
+        }>
+        nextPageToken?: string
+      }
+      if (Array.isArray(data.models)) collected.push(...data.models)
+      if (!data.nextPageToken) break
+      pageToken = data.nextPageToken
+    }
+    return collected
   }
 
   private readSavedKeys(): Partial<Record<ProviderId, string>> {
@@ -120,6 +316,9 @@ export class ProviderRegistry {
       if (process.platform !== 'win32') {
         fs.chmodSync(this.keysFile, 0o600)
       }
+    }
+    if (providerId === 'google') {
+      this.googleCache = null
     }
     return { keyHint: trimmed ? trimmed.slice(-4) : null }
   }
@@ -187,16 +386,20 @@ export class ProviderRegistry {
       }
 
       if (providerId === 'google') {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-          { signal: ac.signal }
-        )
-        if (!res.ok) {
-          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `Google Gemini HTTP ${res.status}` }
-        }
-        const data = (await res.json()) as { models?: unknown[] }
-        const count = Array.isArray(data.models) ? data.models.length : 0
-        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `Gemini verified (${count} models)` }
+        if (!candidateKey) this.googleCache = null
+        const rawModels = await this.listLiveGoogleModelsRaw(apiKey, ac.signal)
+        const chatModels = rawModels
+          .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+          .map((m) => ProviderRegistry.mapGoogleModel(m))
+          .filter((m): m is ModelInfo => Boolean(m))
+          .sort((a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName))
+
+        const sample = chatModels.slice(0, 3).map((m) => m.modelName).join(', ')
+        const msg =
+          chatModels.length > 0
+            ? `Gemini verified (${chatModels.length} chat models: ${sample})`
+            : `Gemini verified (${rawModels.length} models)`
+        return { ok: true, latencyMs: Date.now() - t0, modelCount: chatModels.length || rawModels.length, message: msg }
       }
 
       return { ok: false, latencyMs: 0, modelCount: 0, message: `Unsupported provider '${providerId}'` }
@@ -262,14 +465,79 @@ export class ProviderRegistry {
     }
   }
 
-  public async listProvidersAndModels(): Promise<{
+  private async fetchGoogleModels(
+    apiKey: string | null,
+    forceRefresh = false
+  ): Promise<{ ok: boolean; models: ModelInfo[]; statusError?: boolean; error?: string }> {
+    if (!apiKey) {
+      this.googleCache = null
+      return { ok: false, models: GOOGLE_FALLBACK_MODELS }
+    }
+
+    const hint = `${apiKey.length}:${apiKey.slice(-4)}`
+    if (
+      !forceRefresh &&
+      this.googleCache &&
+      this.googleCache.keyHint === hint &&
+      Date.now() - this.googleCache.fetchedAt < 60_000
+    ) {
+      return {
+        ok: !this.googleCache.error,
+        models: this.googleCache.models,
+        statusError: this.googleCache.statusError,
+        error: this.googleCache.error,
+      }
+    }
+
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 4500)
+    try {
+      const rawModels = await this.listLiveGoogleModelsRaw(apiKey, ac.signal)
+      const dedup = new Map<string, ModelInfo>()
+      for (const m of rawModels) {
+        if (!Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) {
+          continue
+        }
+        const mapped = ProviderRegistry.mapGoogleModel(m)
+        if (mapped && !dedup.has(mapped.modelName)) {
+          dedup.set(mapped.modelName, mapped)
+        }
+      }
+
+      const sorted = Array.from(dedup.values()).sort(
+        (a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName)
+      )
+      const models = sorted.length > 0 ? sorted : GOOGLE_FALLBACK_MODELS
+      this.googleCache = { keyHint: hint, fetchedAt: Date.now(), models }
+      return { ok: true, models }
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 0
+      const statusError = status === 400 || status === 401 || status === 403
+      const msg = err?.message || 'Unable to fetch Gemini models'
+      this.googleCache = {
+        keyHint: hint,
+        fetchedAt: Date.now(),
+        models: GOOGLE_FALLBACK_MODELS,
+        statusError,
+        error: msg,
+      }
+      return { ok: false, models: GOOGLE_FALLBACK_MODELS, statusError, error: msg }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  public async listProvidersAndModels(forceRefresh = false): Promise<{
     providers: ProviderSummary[]
     models: ModelInfo[]
   }> {
-    const ollama = await this.fetchOllamaModels()
     const openaiKey = this.getApiKey('openai')
     const anthropicKey = this.getApiKey('anthropic')
     const googleKey = this.getApiKey('google')
+    const [ollama, google] = await Promise.all([
+      this.fetchOllamaModels(),
+      this.fetchGoogleModels(googleKey, forceRefresh),
+    ])
 
     const providers: ProviderSummary[] = [
       {
@@ -289,7 +557,7 @@ export class ProviderRegistry {
         endpoint: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
         keyHint: openaiKey ? openaiKey.slice(-4) : null,
         local: false,
-        models: CLOUD_MODELS.filter((m) => m.providerId === 'openai'),
+        models: STATIC_CLOUD_MODELS.filter((m) => m.providerId === 'openai'),
       },
       {
         id: 'anthropic',
@@ -298,20 +566,21 @@ export class ProviderRegistry {
         endpoint: 'https://api.anthropic.com/v1',
         keyHint: anthropicKey ? anthropicKey.slice(-4) : null,
         local: false,
-        models: CLOUD_MODELS.filter((m) => m.providerId === 'anthropic'),
+        models: STATIC_CLOUD_MODELS.filter((m) => m.providerId === 'anthropic'),
       },
       {
         id: 'google',
         name: 'Google Gemini',
-        status: googleKey ? 'ready' : 'not_configured',
-        endpoint: 'https://generativelanguage.googleapis.com',
+        status: !googleKey ? 'not_configured' : google.statusError ? 'error' : 'ready',
+        endpoint: this.getGoogleBaseUrl(),
         keyHint: googleKey ? googleKey.slice(-4) : null,
         local: false,
-        models: CLOUD_MODELS.filter((m) => m.providerId === 'google'),
+        models: google.models,
+        note: google.error,
       },
     ]
 
-    const models = [...ollama.models, ...CLOUD_MODELS]
+    const models = [...ollama.models, ...STATIC_CLOUD_MODELS, ...google.models]
     return { providers, models }
   }
 
@@ -321,6 +590,10 @@ export class ProviderRegistry {
     if (targetId) {
       const exact = models.find((m) => m.id === targetId || m.modelName === targetId)
       if (exact) return exact
+      if (targetId === 'gemini-pro') {
+        const gemPro = models.find((m) => m.modelName === 'gemini-2.5-pro' || m.providerId === 'google')
+        if (gemPro) return gemPro
+      }
     }
     const ollama = providers.find((p) => p.id === 'ollama')
     if (ollama?.status === 'connected' && ollama.models.length > 0) {
@@ -787,46 +1060,65 @@ export class ProviderRegistry {
     const systemText = params.messages
       .filter((m) => m.role === 'system')
       .map((m) => m.content)
+      .filter(Boolean)
       .join('\n\n')
 
-    const contents = params.messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => {
-        if (m.role === 'assistant') {
-          const parts: any[] = []
-          if (m.content) parts.push({ text: m.content })
-          for (const tc of m.toolCalls || []) {
-            parts.push({ functionCall: { name: tc.name, args: tc.args } })
-          }
-          return { role: 'model', parts }
+    const rawContents: Array<{ role: 'user' | 'model'; parts: any[] }> = []
+    for (const m of params.messages) {
+      if (m.role === 'system') continue
+      if (m.role === 'assistant') {
+        const parts: any[] = []
+        if (m.content) parts.push({ text: m.content })
+        for (const tc of m.toolCalls || []) {
+          parts.push({
+            functionCall: { name: tc.name, args: tc.args },
+            ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
+          })
         }
-        if (m.role === 'tool') {
-          return {
-            role: 'user',
-            parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }],
-          }
-        }
-        return { role: 'user', parts: [{ text: m.content }] }
-      })
+        if (parts.length > 0) rawContents.push({ role: 'model', parts })
+      } else if (m.role === 'tool') {
+        rawContents.push({
+          role: 'user',
+          parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }],
+        })
+      } else if (m.content) {
+        rawContents.push({ role: 'user', parts: [{ text: m.content }] })
+      }
+    }
+
+    const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = []
+    for (const item of rawContents) {
+      const prev = contents[contents.length - 1]
+      if (prev && prev.role === item.role) {
+        prev.parts.push(...item.parts)
+      } else {
+        contents.push({ role: item.role, parts: [...item.parts] })
+      }
+    }
 
     const body: Record<string, unknown> = {
       contents,
       ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
     }
-    if (params.tools.length > 0) {
+    const supportsTools = params.model.caps.length === 0 || params.model.caps.includes('tools')
+    if (params.tools.length > 0 && supportsTools) {
       body.tools = [
         {
-          functionDeclarations: params.tools.map((t) => ({
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          })),
+          functionDeclarations: params.tools.map((t) => {
+            const cleanSchema = sanitizeGeminiSchema(t.parameters) as Record<string, unknown> | undefined
+            return {
+              name: t.name,
+              description: t.description,
+              ...(cleanSchema ? { parameters: cleanSchema } : {}),
+            }
+          }),
         },
       ]
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      params.model.modelName
+    const modelName = params.model.modelName.replace(/^models\//, '')
+    const url = `${this.getGoogleBaseUrl()}/v1beta/models/${encodeURIComponent(
+      modelName
     )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`
 
     const res = await fetch(url, {
@@ -838,14 +1130,14 @@ export class ProviderRegistry {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => `HTTP ${res.status}`)
-      throw new Error(`Google Gemini error (${res.status}): ${errText}`)
+      throw new Error(ProviderRegistry.parseGoogleErrorMessage(errText, res.status))
     }
 
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
     let text = ''
-    const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = []
+    const toolCalls: Array<{ id: string; name: string; args: Record<string, unknown>; thoughtSignature?: string }> = []
     let input = 0
     let output = 0
     let cached = 0
@@ -874,6 +1166,7 @@ export class ProviderRegistry {
                 id: `call_${Math.random().toString(36).slice(2, 9)}`,
                 name: part.functionCall.name,
                 args: (part.functionCall.args || {}) as Record<string, unknown>,
+                ...(typeof part.thoughtSignature === 'string' ? { thoughtSignature: part.thoughtSignature } : {}),
               })
             }
           }

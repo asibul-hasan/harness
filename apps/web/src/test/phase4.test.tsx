@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
+import { DEFAULT_TEST_SEED } from './fixtures'
 import { renderApp } from './utils'
 
 afterEach(() => {
@@ -71,6 +72,22 @@ describe('Phase 4 screens & guardrails', () => {
     fireEvent.click(within(nav).getByRole('button', { name: 'Backup and portability' }))
     fireEvent.click(screen.getByRole('button', { name: 'Export JSON' }))
     expect(screen.getByText('Settings exported (credentials excluded)')).toBeInTheDocument()
+  })
+
+  it('Settings displays free-tier cloud models clearly distinct from local models', () => {
+    renderApp('settings', {
+      ...DEFAULT_TEST_SEED,
+      models: [
+        ...DEFAULT_TEST_SEED.models!,
+        { id: 'google:gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'Google', ctx: 1_000_000, inRate: 0, outRate: 0 },
+      ],
+    })
+
+    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
+    fireEvent.click(within(nav).getByRole('button', { name: 'Models' }))
+    const table = screen.getByRole('table')
+    const row = within(table).getByText('Gemini 2.5 Flash').closest('tr') as HTMLElement
+    expect(within(row).getAllByText('free')).toHaveLength(2)
   })
 
   it('Skills starts empty without demo data and opens SKILL.md creator editor', () => {
