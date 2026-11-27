@@ -19,6 +19,8 @@ export type Route =
 
 export type Status = 'running' | 'waiting' | 'queued' | 'completed' | 'failed' | 'paused'
 
+export type EntitlementStatus = 'available' | 'quota_exhausted' | 'unsupported_plan' | 'untested'
+
 export type Model = {
   id: string
   label: string
@@ -26,6 +28,8 @@ export type Model = {
   ctx: number
   inRate: number
   outRate: number
+  entitlement?: EntitlementStatus
+  entitlementNote?: string
 }
 
 export type Project = {

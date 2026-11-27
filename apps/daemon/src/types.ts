@@ -16,6 +16,16 @@ export type ExecState =
 
 export type ProviderId = 'ollama' | 'openai' | 'anthropic' | 'google'
 
+export type EntitlementStatus = 'available' | 'quota_exhausted' | 'unsupported_plan' | 'untested'
+
+export interface ModelEntitlementRecord {
+  status: EntitlementStatus
+  testedAt: number
+  error?: string
+}
+
+export type ModelEntitlementMap = Record<string, Record<string, ModelEntitlementRecord>>
+
 export interface ModelInfo {
   id: string
   providerId: ProviderId
@@ -27,6 +37,8 @@ export interface ModelInfo {
   outRate: number
   caps: string[]
   local?: boolean
+  entitlement?: EntitlementStatus
+  entitlementNote?: string
 }
 
 export interface ProviderSummary {
@@ -315,6 +327,7 @@ export interface AppSettings {
   showTokenWidget: boolean
   reduceMotion: boolean
   ollamaBaseUrl: string
+  modelAllowlist?: string[]
   roleModels: RoleModelConfig
   agentDefaults: {
     defaultMode: AgentMode

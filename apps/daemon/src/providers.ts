@@ -2,7 +2,14 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { DaemonConfig } from './config.js'
 import type { SettingsStore } from './settings-store.js'
-import type { ModelInfo, ProviderId, ProviderSummary } from './types.js'
+import type {
+  EntitlementStatus,
+  ModelEntitlementMap,
+  ModelEntitlementRecord,
+  ModelInfo,
+  ProviderId,
+  ProviderSummary,
+} from './types.js'
 
 export interface LlmToolDef {
   name: string
@@ -337,8 +344,12 @@ interface CachedProviderModels {
   error?: string
 }
 
+const ENTITLEMENT_CACHE_TTL_MS = 12 * 60 * 60 * 1000 // 12-hour probe cache
+
 export class ProviderRegistry {
   private keysFile: string
+  private entitlementsFile: string
+  private entitlements: ModelEntitlementMap | null = null
   private cache = new Map<ProviderId, CachedProviderModels>()
 
   constructor(
@@ -346,6 +357,58 @@ export class ProviderRegistry {
     private settingsStore?: SettingsStore
   ) {
     this.keysFile = path.join(this.config.dataDir, 'provider-keys.json')
+    this.entitlementsFile = path.join(this.config.dataDir, 'model-entitlements.json')
+  }
+
+  private loadEntitlements(): ModelEntitlementMap {
+    if (this.entitlements) return this.entitlements
+    if (fs.existsSync(this.entitlementsFile)) {
+      try {
+        this.entitlements = JSON.parse(fs.readFileSync(this.entitlementsFile, 'utf-8')) as ModelEntitlementMap
+        return this.entitlements
+      } catch {
+        // Fall back to empty cache
+      }
+    }
+    this.entitlements = {}
+    return this.entitlements
+  }
+
+  private saveEntitlements(): void {
+    if (!this.entitlements) return
+    try {
+      fs.writeFileSync(this.entitlementsFile, JSON.stringify(this.entitlements, null, 2), {
+        encoding: 'utf-8',
+        mode: 0o600,
+      })
+      if (process.platform !== 'win32') {
+        fs.chmodSync(this.entitlementsFile, 0o600)
+      }
+    } catch {
+      // Ignore cache write errors
+    }
+  }
+
+  public getEntitlement(providerId: string, modelName: string): ModelEntitlementRecord | undefined {
+    const map = this.loadEntitlements()
+    const rec = map[providerId]?.[modelName]
+    if (rec && typeof rec.testedAt === 'number' && Date.now() - rec.testedAt < ENTITLEMENT_CACHE_TTL_MS) {
+      return rec
+    }
+    return undefined
+  }
+
+  public recordEntitlement(providerId: string, modelName: string, rec: ModelEntitlementRecord): void {
+    const map = this.loadEntitlements()
+    if (!map[providerId]) map[providerId] = {}
+    map[providerId][modelName] = rec
+    this.saveEntitlements()
+  }
+
+  public clearProviderEntitlements(providerId: string): void {
+    const map = this.loadEntitlements()
+    delete map[providerId]
+    this.saveEntitlements()
   }
 
   private getOllamaUrl(): string {
@@ -636,6 +699,201 @@ export class ProviderRegistry {
     return dedupeCanonicalModels(Array.from(dedup.values()), googleModelPriority)
   }
 
+  public async probeSingleModel(
+    providerId: Exclude<ProviderId, 'ollama'>,
+    modelName: string,
+    apiKey: string,
+    timeoutMs = 3000
+  ): Promise<ModelEntitlementRecord> {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), timeoutMs)
+
+    let url = ''
+    let init: RequestInit = {}
+
+    if (providerId === 'google') {
+      url = `${this.getGoogleBaseUrl()}/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`
+      init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: '1' }] }],
+          generationConfig: { maxOutputTokens: 1 },
+        }),
+      }
+    } else if (providerId === 'openai') {
+      url = `${this.getOpenAIBaseUrl()}/chat/completions`
+      init = {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages: [{ role: 'user', content: '1' }],
+          max_tokens: 1,
+        }),
+      }
+    } else if (providerId === 'anthropic') {
+      url = `${this.getAnthropicBaseUrl()}/messages`
+      init = {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: modelName,
+          max_tokens: 1,
+          messages: [{ role: 'user', content: '1' }],
+        }),
+      }
+    }
+
+    try {
+      const res = await fetch(url, { ...init, signal: ac.signal })
+      clearTimeout(timer)
+      if (res.ok) {
+        await res.text().catch(() => '')
+        return { status: 'available', testedAt: Date.now() }
+      }
+
+      const errText = await res.text().catch(() => '')
+      let msg = ''
+      try {
+        const j = JSON.parse(errText)
+        msg = j.error?.message || j.message || ''
+      } catch {
+        msg = errText.slice(0, 200)
+      }
+
+      // 403 or 404: Not in user plan / no permission / model not found on key
+      if (res.status === 403 || res.status === 404) {
+        return {
+          status: 'unsupported_plan',
+          testedAt: Date.now(),
+          error: msg || `HTTP ${res.status}: Not included in current plan`,
+        }
+      }
+
+      // 401: Invalid API key
+      if (res.status === 401) {
+        return {
+          status: 'unsupported_plan',
+          testedAt: Date.now(),
+          error: msg || 'HTTP 401: Invalid API key',
+        }
+      }
+
+      // 429: Quota exhausted, but entitled!
+      if (res.status === 429) {
+        return {
+          status: 'quota_exhausted',
+          testedAt: Date.now(),
+          error: msg || 'HTTP 429: Quota exceeded for this model',
+        }
+      }
+
+      // 5xx or transient load: do NOT mark unavailable, keep available
+      if (res.status >= 500) {
+        return {
+          status: 'available',
+          testedAt: Date.now(),
+          error: msg ? `Transient HTTP ${res.status}: ${msg}` : `Transient HTTP ${res.status}`,
+        }
+      }
+
+      // Other 4xx
+      const lowerMsg = (msg || '').toLowerCase()
+      if (lowerMsg.includes('quota') || lowerMsg.includes('rate limit')) {
+        return { status: 'quota_exhausted', testedAt: Date.now(), error: msg }
+      }
+      if (
+        lowerMsg.includes('not found') ||
+        lowerMsg.includes('permission') ||
+        lowerMsg.includes('tier') ||
+        lowerMsg.includes('plan')
+      ) {
+        return { status: 'unsupported_plan', testedAt: Date.now(), error: msg }
+      }
+
+      return { status: 'available', testedAt: Date.now() }
+    } catch (err: any) {
+      clearTimeout(timer)
+      const isAbort = err?.name === 'AbortError' || err?.message === 'Aborted'
+      return {
+        status: 'available',
+        testedAt: Date.now(),
+        error: isAbort ? 'Probe timed out (transient)' : (err?.message || 'Network probe error'),
+      }
+    }
+  }
+
+  public async probeModelsParallel(
+    providerId: Exclude<ProviderId, 'ollama'>,
+    models: ModelInfo[],
+    apiKey: string,
+    concurrency = 4,
+    force = false
+  ): Promise<ModelInfo[]> {
+    if (!apiKey || models.length === 0) return models
+
+    const allowlist = new Set(
+      (this.settingsStore?.getSettings().modelAllowlist || []).map((m) => m.toLowerCase())
+    )
+
+    const toProbe: ModelInfo[] = []
+    const results = new Map<string, ModelEntitlementRecord>()
+
+    for (const m of models) {
+      if (!force) {
+        const cached = this.getEntitlement(providerId, m.modelName)
+        if (cached) {
+          results.set(m.modelName, cached)
+          continue
+        }
+      }
+      toProbe.push(m)
+    }
+
+    if (toProbe.length > 0) {
+      toProbe.sort((a, b) => {
+        const aAllow = allowlist.has(a.modelName.toLowerCase()) ? 0 : 1
+        const bAllow = allowlist.has(b.modelName.toLowerCase()) ? 0 : 1
+        return aAllow - bAllow
+      })
+      const candidates = toProbe.slice(0, 12)
+
+      for (let i = 0; i < candidates.length; i += concurrency) {
+        const slice = candidates.slice(i, i + concurrency)
+        await Promise.all(
+          slice.map(async (model) => {
+            const rec = await this.probeSingleModel(providerId, model.modelName, apiKey)
+            this.recordEntitlement(providerId, model.modelName, rec)
+            results.set(model.modelName, rec)
+          })
+        )
+      }
+    }
+
+    return models.map((m) => {
+      const rec = results.get(m.modelName) || this.getEntitlement(providerId, m.modelName)
+      if (rec) {
+        return {
+          ...m,
+          entitlement: rec.status,
+          entitlementNote: rec.error,
+        }
+      }
+      return {
+        ...m,
+        entitlement: 'untested',
+      }
+    })
+  }
+
   private async fetchCachedCloudModels(
     providerId: Exclude<ProviderId, 'ollama'>,
     apiKey: string | null,
@@ -663,14 +921,22 @@ export class ProviderRegistry {
     const timer = setTimeout(() => ac.abort(), 4500)
     try {
       const live = await loader(apiKey, ac.signal)
-      const models = live.length > 0 ? live : fallback
+      const rawModels = live.length > 0 ? live : fallback
+      clearTimeout(timer)
+
+      const probed = await this.probeModelsParallel(providerId, rawModels, apiKey, 4, forceRefresh)
+      const usable = probed.filter((m) => m.entitlement !== 'unsupported_plan')
+      const models = usable.length > 0 ? usable : probed
+
       this.cache.set(providerId, { keyHint, fetchedAt: Date.now(), models })
       return { ok: true, models }
     } catch (err: any) {
+      clearTimeout(timer)
       const status = typeof err?.status === 'number' ? err.status : 0
       const statusError = status === 400 || status === 401 || status === 403
       const msg = err?.message || `Unable to fetch ${providerId} models`
-      const models = statusError ? [] : fallback
+      const rawModels = statusError ? [] : fallback
+      const models = rawModels.map((m) => ({ ...m, entitlement: 'untested' as const }))
       this.cache.set(providerId, {
         keyHint,
         fetchedAt: Date.now(),
@@ -679,8 +945,6 @@ export class ProviderRegistry {
         error: msg,
       })
       return { ok: false, models, statusError, error: msg }
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -716,11 +980,13 @@ export class ProviderRegistry {
       }
     }
     this.cache.delete(providerId)
+    this.clearProviderEntitlements(providerId)
     return { keyHint: trimmed ? trimmed.slice(-4) : null }
   }
 
   public deleteProviderKey(providerId: ProviderId): void {
     this.saveProviderKey(providerId, '')
+    this.clearProviderEntitlements(providerId)
   }
 
   public async testProviderConnection(
@@ -767,12 +1033,27 @@ export class ProviderRegistry {
 
       const label = providerId === 'openai' ? 'OpenAI' : providerId === 'anthropic' ? 'Anthropic' : 'Gemini'
       const models = await loader(apiKey, ac.signal)
+      let entitlementNote = ''
+      if (models.length > 0) {
+        const topModel = models[0].modelName
+        try {
+          const probe = await this.probeSingleModel(providerId as Exclude<ProviderId, 'ollama'>, topModel, apiKey, 3000)
+          this.recordEntitlement(providerId, topModel, probe)
+          if (probe.status === 'unsupported_plan') {
+            entitlementNote = ` · Note: ${topModel} outside current plan`
+          } else if (probe.status === 'quota_exhausted') {
+            entitlementNote = ` · Note: ${topModel} quota limited`
+          }
+        } catch {
+          // Probe error during test connection is non-fatal
+        }
+      }
       const sample = models.slice(0, 3).map((m) => m.modelName).join(', ')
       return {
         ok: true,
         latencyMs: Date.now() - t0,
         modelCount: models.length,
-        message: sample ? `${label} verified (${models.length} models: ${sample})` : `${label} verified (${models.length} models)`,
+        message: sample ? `${label} verified (${models.length} models: ${sample})${entitlementNote}` : `${label} verified (${models.length} models)${entitlementNote}`,
       }
     } catch (err: any) {
       return {
@@ -835,6 +1116,7 @@ export class ProviderRegistry {
           outRate: 0,
           caps,
           local: true,
+          entitlement: 'available' as const,
         }
       })
       return list.length > 0
@@ -932,19 +1214,28 @@ export class ProviderRegistry {
     const { models, providers } = await this.listProvidersAndModels()
     const targetId = modelId || this.settingsStore?.getSettings().roleModels.chat
     if (targetId) {
-      const exact = models.find((m) => m.id === targetId || m.modelName === targetId)
-      if (exact) return exact
-      if (targetId === 'gemini-pro') {
-        const gem = models.find((m) => m.modelName === 'gemini-2.5-pro' || m.providerId === 'google')
-        if (gem) return gem
+      let candidate = models.find((m) => m.id === targetId || m.modelName === targetId)
+      if (!candidate && targetId === 'gemini-pro') {
+        candidate = models.find((m) => m.modelName === 'gemini-2.5-pro') || GOOGLE_FALLBACK_MODELS.find((m) => m.id === 'gemini-pro')
       }
-      if (targetId === 'claude-sonnet') {
-        const ant = models.find((m) => m.providerId === 'anthropic')
-        if (ant) return ant
+      if (!candidate && targetId === 'claude-sonnet') {
+        candidate = models.find((m) => m.id === 'claude-sonnet') || ANTHROPIC_FALLBACK_MODELS.find((m) => m.id === 'claude-sonnet')
       }
-      if (targetId === 'gpt-5') {
-        const oai = models.find((m) => m.providerId === 'openai')
-        if (oai) return oai
+      if (!candidate && targetId === 'gpt-5') {
+        candidate = models.find((m) => m.id === 'gpt-5') || OPENAI_FALLBACK_MODELS.find((m) => m.id === 'gpt-5')
+      }
+      if (candidate) {
+        if (candidate.entitlement === 'untested' && candidate.providerId !== 'ollama') {
+          const key = this.getApiKey(candidate.providerId)
+          if (key) {
+            const probe = await this.probeSingleModel(candidate.providerId, candidate.modelName, key)
+            this.recordEntitlement(candidate.providerId, candidate.modelName, probe)
+            candidate = { ...candidate, entitlement: probe.status, entitlementNote: probe.error }
+          }
+        }
+        if (candidate.entitlement !== 'unsupported_plan') {
+          return candidate
+        }
       }
     }
     const ollama = providers.find((p) => p.id === 'ollama')
@@ -953,9 +1244,16 @@ export class ProviderRegistry {
     }
     for (const pid of ['google', 'openai', 'anthropic'] as const) {
       const p = providers.find((x) => x.id === pid)
-      if (p?.status === 'ready' && p.models.length > 0) return p.models[0]
+      if (p?.status === 'ready' && p.models.length > 0) {
+        const available = p.models.find((m) => m.entitlement === 'available')
+        if (available) return available
+        const notBlocked = p.models.find((m) => m.entitlement !== 'unsupported_plan')
+        if (notBlocked) return notBlocked
+      }
     }
-    return models[0] ?? UNSELECTED_MODEL
+    const anyAvailable = models.find((m) => m.entitlement === 'available')
+    if (anyAvailable) return anyAvailable
+    return models.find((m) => m.entitlement !== 'unsupported_plan') ?? models[0] ?? UNSELECTED_MODEL
   }
 
   public async streamChat(params: {

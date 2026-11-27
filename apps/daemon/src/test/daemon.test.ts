@@ -729,6 +729,18 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
         return
       }
 
+      if (req.method === 'POST' && reqUrl.pathname.startsWith('/v1beta/models/gemini-2.5-pro:')) {
+        res.writeHead(429, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 0' } }))
+        return
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname.includes(':generateContent') && !reqUrl.pathname.includes('streamGenerateContent')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }] }))
+        return
+      }
+
       if (req.method === 'POST' && reqUrl.pathname === '/v1beta/models/gemini-2.5-flash:streamGenerateContent') {
         const allowedKeys = new Set(['type', 'description', 'format', 'enum', 'properties', 'required', 'items', 'minItems', 'maxItems', 'nullable'])
         const checkSchema = (node: any) => {
@@ -792,7 +804,7 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
         res.end()
         return
       }
-      if (req.method === 'POST' && reqUrl.pathname === '/v1beta/models/gemini-2.5-pro:streamGenerateContent') {
+      if (req.method === 'POST' && reqUrl.pathname.startsWith('/v1beta/models/gemini-2.5-pro:')) {
         res.writeHead(429, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: { message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 0' } }))
         return
@@ -1176,4 +1188,166 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(seenAnthropicAlternatingOk).toBe(true)
     expect(antSse).toContain('Anthropic stream ok.')
   }, 35000)
+
+  it('probes candidate models, filters unentitled 403/404 models, marks quota limited 429, and persists to cache', async () => {
+    let probeRequestsCount = 0
+    const mockGoogle = http.createServer((req, res) => {
+      req.resume()
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && url.pathname === '/v1beta/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/gemini-restricted-enterprise',
+                displayName: 'Gemini Enterprise Plan Only',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                supportedGenerationMethods: ['generateContent'],
+              },
+            ],
+          })
+        )
+        return
+      }
+
+      if (req.method === 'POST' && url.pathname.includes(':generateContent')) {
+        probeRequestsCount++
+        if (url.pathname.includes('gemini-2.5-flash')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }] }))
+          return
+        }
+        if (url.pathname.includes('gemini-restricted-enterprise')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 404,
+                message: 'models/gemini-restricted-enterprise is not found for this API key or plan.',
+              },
+            })
+          )
+          return
+        }
+        if (url.pathname.includes('gemini-2.5-pro')) {
+          res.writeHead(429, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'Resource has been exhausted (check quota).',
+              },
+            })
+          )
+          return
+        }
+      }
+
+      res.writeHead(404).end()
+    })
+
+    await new Promise<void>((r) => mockGoogle.listen(0, '127.0.0.1', r))
+    const googlePort = (mockGoogle.address() as { port: number }).port
+    const prevGoogleUrl = process.env.GOOGLE_BASE_URL
+    process.env.GOOGLE_BASE_URL = `http://127.0.0.1:${googlePort}`
+    cleanups.push(() => {
+      if (prevGoogleUrl === undefined) delete process.env.GOOGLE_BASE_URL
+      else process.env.GOOGLE_BASE_URL = prevGoogleUrl
+    })
+    cleanups.push(
+      () =>
+        new Promise<void>((r) => {
+          mockGoogle.closeAllConnections?.()
+          mockGoogle.close(() => r())
+        })
+    )
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-data-probe-'))
+    const projDir = makeTempProject({
+      id: 'probe-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/probe-proj.git',
+    })
+    cleanups.push(() => {
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(projDir, { recursive: true, force: true })
+    })
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      ollamaBaseUrl: 'http://127.0.0.1:9999',
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'probe-proj' }),
+    })
+
+    // 1. Save Google API key -> triggers model fetch + 1-token probes
+    const keyRes = await fetch(`${baseUrl}/api/providers/google/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'AIzaSyMockKeyForProbes' }),
+    })
+    const keyData = (await keyRes.json()) as any
+    const googleProv = keyData.providers.find((p: any) => p.id === 'google')
+    expect(googleProv.status).toBe('ready')
+
+    // 2. Assert unentitled 404 model was filtered out!
+    expect(googleProv.models.some((m: any) => m.modelName === 'gemini-restricted-enterprise')).toBe(false)
+
+    // 3. Assert 200 model is present with available status
+    const flashModel = googleProv.models.find((m: any) => m.modelName === 'gemini-2.5-flash')
+    expect(flashModel).toBeDefined()
+    expect(flashModel.entitlement).toBe('available')
+
+    // 4. Assert 429 model is kept with quota_exhausted status
+    const proModel = googleProv.models.find((m: any) => m.modelName === 'gemini-2.5-pro')
+    expect(proModel).toBeDefined()
+    expect(proModel.entitlement).toBe('quota_exhausted')
+
+    // 5. Assert disk cache was written to model-entitlements.json
+    const cacheFile = path.join(dataDir, 'model-entitlements.json')
+    expect(fs.existsSync(cacheFile)).toBe(true)
+    const cachedMap = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'))
+    expect(cachedMap.google['gemini-2.5-flash'].status).toBe('available')
+    expect(cachedMap.google['gemini-restricted-enterprise'].status).toBe('unsupported_plan')
+    expect(cachedMap.google['gemini-2.5-pro'].status).toBe('quota_exhausted')
+
+    // 6. Fast instant response on subsequent read (cache hit, 0 extra probe network requests)
+    const currentProbes = probeRequestsCount
+    const listRes = await fetch(`${baseUrl}/api/providers`)
+    const listData = (await listRes.json()) as any
+    const googleAgain = listData.providers.find((p: any) => p.id === 'google')
+    expect(googleAgain.models.some((m: any) => m.modelName === 'gemini-restricted-enterprise')).toBe(false)
+    expect(probeRequestsCount).toBe(currentProbes)
+
+    // 7. resolveModel prefers available model over quota_exhausted
+    const resolved = await rt.providers.resolveModel()
+    expect(resolved.modelName).toBe('gemini-2.5-flash')
+    expect(resolved.entitlement).toBe('available')
+  }, 25000)
 })

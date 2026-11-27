@@ -71,6 +71,8 @@ export interface LiveRepo {
   remoteValid: boolean
 }
 
+export type EntitlementStatus = 'available' | 'quota_exhausted' | 'unsupported_plan' | 'untested'
+
 export interface LiveProvider {
   id: 'ollama' | 'openai' | 'anthropic' | 'google'
   name: string
@@ -78,7 +80,7 @@ export interface LiveProvider {
   endpoint: string
   keyHint: string | null
   local: boolean
-  models: Array<Model & { providerId: string; modelName: string; caps: string[]; local?: boolean }>
+  models: Array<Model & { providerId: string; modelName: string; caps: string[]; local?: boolean; entitlement?: EntitlementStatus; entitlementNote?: string }>
   note?: string
 }
 

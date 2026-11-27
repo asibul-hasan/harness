@@ -92,9 +92,9 @@ export function Header() {
           {(close) => (
             <>
               <div className="px-2.5 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">
-                Model · active providers ({s.models.length})
+                Model · active providers ({s.models.filter((m) => m.entitlement !== 'unsupported_plan').length})
               </div>
-              {s.models.length === 0 ? (
+              {s.models.filter((m) => m.entitlement !== 'unsupported_plan').length === 0 ? (
                 <MenuItem
                   onClick={() => {
                     s.setRoute('settings')
@@ -105,21 +105,37 @@ export function Header() {
                   <div className="text-[11px] text-muted">Configure an API key or Ollama in Settings</div>
                 </MenuItem>
               ) : (
-                s.models.map((m) => (
-                  <MenuItem
-                    key={m.id}
-                    selected={m.id === s.model.id}
-                    hint={<span className="font-mono">{m.ctx >= 1e6 ? '1M' : Math.round(m.ctx / 1000) + 'K'}</span>}
-                    onClick={() => {
-                      s.setModelId(m.id)
-                      close()
-                      s.toast(`Model switched to ${m.label}. Context and memory carried over.`)
-                    }}
-                  >
-                    <div>{m.label}</div>
-                    <div className="text-[11px] text-muted">{m.provider}</div>
-                  </MenuItem>
-                ))
+                s.models
+                  .filter((m) => m.entitlement !== 'unsupported_plan')
+                  .map((m) => (
+                    <MenuItem
+                      key={m.id}
+                      selected={m.id === s.model.id}
+                      hint={
+                        <div className="flex items-center gap-1.5 font-mono">
+                          {m.entitlement === 'quota_exhausted' && (
+                            <span className="rounded bg-amber-500/10 px-1 py-0.5 text-[10px] font-medium text-amber-500">
+                              quota limited
+                            </span>
+                          )}
+                          {m.inRate === 0 && m.outRate === 0 && (
+                            <span className="rounded bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium text-emerald-500">
+                              free
+                            </span>
+                          )}
+                          <span>{m.ctx >= 1e6 ? '1M' : Math.round(m.ctx / 1000) + 'K'}</span>
+                        </div>
+                      }
+                      onClick={() => {
+                        s.setModelId(m.id)
+                        close()
+                        s.toast(`Model switched to ${m.label}. Context and memory carried over.`)
+                      }}
+                    >
+                      <div>{m.label}</div>
+                      <div className="text-[11px] text-muted">{m.provider}</div>
+                    </MenuItem>
+                  ))
               )}
             </>
           )}

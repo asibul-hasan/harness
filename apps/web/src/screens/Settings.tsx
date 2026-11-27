@@ -196,7 +196,18 @@ function Providers() {
               </div>
               {lp.note && <div className="mt-3 flex items-start gap-2 rounded-lg bg-danger/[0.06] px-2.5 py-2 text-[12px] text-danger-fg"><AlertCircle className="mt-px size-3.5 shrink-0" />{lp.note}</div>}
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px]">
-                <dt className="text-muted">Models</dt><dd>{lp.models.length ? `${lp.models.length} available` : '—'}</dd>
+                <dt className="text-muted">Models</dt>
+                <dd>
+                  {lp.models.length
+                    ? `${lp.models.filter((m) => m.entitlement !== 'unsupported_plan').length} usable`
+                    : '—'}
+                </dd>
+                {lp.models.some((m) => m.entitlement === 'quota_exhausted') && (
+                  <>
+                    <dt className="text-muted">Quota</dt>
+                    <dd className="font-medium text-amber-500">Temporarily limited</dd>
+                  </>
+                )}
                 <dt className="text-muted">Default</dt><dd className="truncate">{defaultModel}</dd>
                 <dt className="text-muted">Context window</dt><dd className="font-mono">{ctx}</dd>
                 <dt className="text-muted">API key</dt>

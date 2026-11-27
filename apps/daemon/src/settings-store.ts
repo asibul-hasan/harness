@@ -97,6 +97,17 @@ function defaultSettings(config: DaemonConfig): AppSettings {
     showTokenWidget: true,
     reduceMotion: false,
     ollamaBaseUrl: config.ollamaBaseUrl,
+    modelAllowlist: [
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-2.5-pro',
+      'gpt-5',
+      'gpt-4.1',
+      'gpt-4o-mini',
+      'claude-sonnet-4-5',
+      'claude-haiku-4-5',
+    ],
     roleModels: {
       chat: '',
       agent: '',
@@ -246,6 +257,9 @@ export class SettingsStore {
       ...(typeof patch.ollamaBaseUrl === 'string' && patch.ollamaBaseUrl.trim()
         ? { ollamaBaseUrl: patch.ollamaBaseUrl.trim().replace(/\/$/, '') }
         : {}),
+      modelAllowlist: Array.isArray(patch.modelAllowlist)
+        ? patch.modelAllowlist.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : cur.modelAllowlist,
       roleModels:
         patch.roleModels && typeof patch.roleModels === 'object'
           ? { ...cur.roleModels, ...(patch.roleModels as Partial<AppSettings['roleModels']>) }
