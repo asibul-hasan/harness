@@ -344,7 +344,11 @@ function Models() {
         <Row title="Child agents" desc="Recon, build and verification children.">{pick('Child agent default model', roles.child, (v) => updateRole('child', v))}</Row>
         <Row title="Compaction & summaries" desc="Builds the summary tree. A fast or local model is usually enough.">{pick('Compaction model', roles.compaction, (v) => updateRole('compaction', v))}</Row>
       </Card>
-      {modelList.length > 0 && (
+      {modelList.length === 0 ? (
+        <Card>
+          <div className="py-8 text-center text-[13px] text-muted">No active provider models yet — add an API key in AI providers or start local Ollama.</div>
+        </Card>
+      ) : (
         <div className="overflow-hidden rounded-xl border border-line bg-surface">
           <table className="w-full text-[12.5px]">
             <thead className="border-b border-line bg-surface-2/50 text-left text-[11px] uppercase tracking-[0.06em] text-muted">

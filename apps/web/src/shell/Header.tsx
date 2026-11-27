@@ -92,23 +92,35 @@ export function Header() {
           {(close) => (
             <>
               <div className="px-2.5 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">
-                Model · provider-independent
+                Model · active providers ({s.models.length})
               </div>
-              {s.models.map((m) => (
+              {s.models.length === 0 ? (
                 <MenuItem
-                  key={m.id}
-                  selected={m.id === s.model.id}
-                  hint={<span className="font-mono">{m.ctx >= 1e6 ? '1M' : Math.round(m.ctx / 1000) + 'K'}</span>}
                   onClick={() => {
-                    s.setModelId(m.id)
+                    s.setRoute('settings')
                     close()
-                    s.toast(`Model switched to ${m.label}. Context and memory carried over.`)
                   }}
                 >
-                  <div>{m.label}</div>
-                  <div className="text-[11px] text-muted">{m.provider}</div>
+                  <div>No active provider models</div>
+                  <div className="text-[11px] text-muted">Configure an API key or Ollama in Settings</div>
                 </MenuItem>
-              ))}
+              ) : (
+                s.models.map((m) => (
+                  <MenuItem
+                    key={m.id}
+                    selected={m.id === s.model.id}
+                    hint={<span className="font-mono">{m.ctx >= 1e6 ? '1M' : Math.round(m.ctx / 1000) + 'K'}</span>}
+                    onClick={() => {
+                      s.setModelId(m.id)
+                      close()
+                      s.toast(`Model switched to ${m.label}. Context and memory carried over.`)
+                    }}
+                  >
+                    <div>{m.label}</div>
+                    <div className="text-[11px] text-muted">{m.provider}</div>
+                  </MenuItem>
+                ))
+              )}
             </>
           )}
         </Popover>

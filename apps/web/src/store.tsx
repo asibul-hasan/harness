@@ -247,11 +247,13 @@ function useStoreValue(testSeed?: StoreTestSeed) {
       setProjectId(boot.activeProject.id)
       if (boot.models.length > 0) {
         setLiveModels(boot.models)
+        const sessionModel = boot.models.find((m) => m.id === boot.activeSession?.modelId)?.id
         if (!boot.models.some((m) => m.id === modelId)) {
-          setModelId(boot.activeSession?.modelId || boot.models[0].id)
+          setModelId(sessionModel || boot.models[0].id)
         }
       } else {
         setLiveModels([])
+        if (modelId) setModelId('')
       }
       setLiveProviders(boot.providers)
       setLiveMcpServers(boot.mcpServers)
@@ -430,39 +432,56 @@ function useStoreValue(testSeed?: StoreTestSeed) {
     [daemonConnected]
   )
 
-  const refreshProviders = useCallback(async (force = true) => {
-    const res = await api.getProviders(force)
-    setLiveProviders(res.providers)
-    setLiveModels(res.models)
-    return res
-  }, [])
+  const applyLiveProviderModels = useCallback(
+    (providers: LiveProvider[], models: Model[]) => {
+      setLiveProviders(providers)
+      setLiveModels(models)
+      if (models.length === 0) {
+        setModelId('')
+      } else if (!models.some((m) => m.id === modelId)) {
+        setModelId(models[0].id)
+      }
+    },
+    [modelId, setModelId]
+  )
+
+  const refreshProviders = useCallback(
+    async (force = true) => {
+      const res = await api.getProviders(force)
+      applyLiveProviderModels(res.providers, res.models)
+      return res
+    },
+    [applyLiveProviderModels]
+  )
 
   const testProviderConnection = useCallback(
     async (providerId: 'ollama' | 'openai' | 'anthropic' | 'google', apiKey?: string, endpoint?: string) => {
       const res = await api.testProvider(providerId, apiKey, endpoint)
-      if (res.providers) setLiveProviders(res.providers)
-      if (res.models) setLiveModels(res.models)
+      if (res.providers && res.models) {
+        applyLiveProviderModels(res.providers, res.models)
+      }
       return res
     },
-    []
+    [applyLiveProviderModels]
   )
 
   const saveProviderKey = useCallback(
     async (providerId: 'openai' | 'anthropic' | 'google', apiKey: string) => {
       const res = await api.saveProviderKey(providerId, apiKey)
-      setLiveProviders(res.providers)
-      setLiveModels(res.models)
+      applyLiveProviderModels(res.providers, res.models)
       return res
     },
-    []
+    [applyLiveProviderModels]
   )
 
-  const deleteProviderKey = useCallback(async (providerId: 'openai' | 'anthropic' | 'google') => {
-    const res = await api.deleteProviderKey(providerId)
-    setLiveProviders(res.providers)
-    setLiveModels(res.models)
-    return res
-  }, [])
+  const deleteProviderKey = useCallback(
+    async (providerId: 'openai' | 'anthropic' | 'google') => {
+      const res = await api.deleteProviderKey(providerId)
+      applyLiveProviderModels(res.providers, res.models)
+      return res
+    },
+    [applyLiveProviderModels]
+  )
 
   const updateWorkbenchSettings = useCallback(
     async (patch: Record<string, unknown>) => {

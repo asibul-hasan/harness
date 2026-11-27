@@ -705,6 +705,18 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
                 thinking: true,
               },
               {
+                name: 'models/gemini-2.5-flash-preview-05-20',
+                displayName: 'Gemini 2.5 Flash Preview 05-20',
+                inputTokenLimit: 1_048_576,
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/gemini-2.5-flash-image-preview',
+                displayName: 'Gemini 2.5 Flash Image Preview',
+                inputTokenLimit: 1_048_576,
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
                 name: 'models/gemini-2.5-flash-lite',
                 displayName: 'Gemini 2.5 Flash-Lite',
                 inputTokenLimit: 1_048_576,
@@ -828,7 +840,13 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(gProv.models[0].modelName).toBe('gemini-2.5-flash')
     expect(gProv.models[0].inRate).toBe(0)
     expect(gProv.models.some((m: any) => m.modelName === 'gemini-2.5-flash-lite')).toBe(true)
+    expect(gProv.models.some((m: any) => m.modelName === 'gemini-2.5-flash-preview-05-20')).toBe(false)
+    expect(gProv.models.some((m: any) => m.modelName === 'gemini-2.5-flash-image-preview')).toBe(false)
     expect(gProv.models.some((m: any) => m.modelName === 'text-embedding-004')).toBe(false)
+    expect(keyData.providers.find((p: any) => p.id === 'openai').models).toHaveLength(0)
+    expect(keyData.providers.find((p: any) => p.id === 'anthropic').models).toHaveLength(0)
+    expect(keyData.providers.find((p: any) => p.id === 'ollama').models).toHaveLength(0)
+    expect(keyData.models.every((m: any) => m.providerId === 'google')).toBe(true)
 
     const testRes = await fetch(`${baseUrl}/api/providers/google/test`, {
       method: 'POST',

@@ -147,9 +147,49 @@ const GOOGLE_FALLBACK_MODELS: ModelInfo[] = [
 ]
 
 const OPENAI_SKIP_PATTERN =
-  /^(text-embedding|dall-e|gpt-image|chatgpt-image|tts-|whisper-|omni-moderation|text-moderation|sora-|babbage-|davinci-)|-(embedding|moderation|audio|realtime|transcribe|search)/i
-const GOOGLE_SKIP_PATTERN = /(imagen|veo|embedding|aqa|lyria|tts|native-audio|robotics|computer-use-preview)/i
+  /^(text-embedding|dall-e|gpt-image|chatgpt-image|tts-|whisper-|omni-moderation|text-moderation|sora-|babbage-|davinci-)|-(embedding|moderation|audio|realtime|transcribe|search)|^chatgpt-4o-latest$|^gpt-3\.5/i
+const GOOGLE_SKIP_PATTERN =
+  /(imagen|veo|embedding|aqa|lyria|tts|native-audio|robotics|computer-use|image-preview|-image\b|^nano-banana|^deep-research|^learnlm|^gemini-1\.0|-customtools\b)/i
 const GEMINI_SCHEMA_UNSUPPORTED = new Set(['$schema', 'additionalProperties', 'default', '$id', '$defs', 'definitions'])
+const SNAPSHOT_SUFFIX_PATTERN =
+  /(?:-preview-\d{2}-\d{2}|-preview|-exp(?:-\d+)?|-latest|-00\d|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4})$/i
+
+function canonicalModelFamily(modelName: string): string {
+  let cur = modelName.toLowerCase()
+  for (let i = 0; i < 3; i++) {
+    const next = cur.replace(SNAPSHOT_SUFFIX_PATTERN, '')
+    if (next === cur) break
+    cur = next
+  }
+  return cur
+}
+
+function isSnapshotVariant(modelName: string): boolean {
+  return SNAPSHOT_SUFFIX_PATTERN.test(modelName)
+}
+
+function dedupeCanonicalModels(models: ModelInfo[], priorityFn: (modelName: string) => number): ModelInfo[] {
+  const byFamily = new Map<string, ModelInfo[]>()
+  for (const m of models) {
+    const fam = canonicalModelFamily(m.modelName)
+    const arr = byFamily.get(fam) || []
+    arr.push(m)
+    byFamily.set(fam, arr)
+  }
+  const curated: ModelInfo[] = []
+  for (const group of byFamily.values()) {
+    group.sort((a, b) => {
+      const aSnap = isSnapshotVariant(a.modelName) ? 1 : 0
+      const bSnap = isSnapshotVariant(b.modelName) ? 1 : 0
+      if (aSnap !== bSnap) return aSnap - bSnap
+      const pDiff = priorityFn(a.modelName) - priorityFn(b.modelName)
+      if (pDiff !== 0) return pDiff
+      return b.modelName.localeCompare(a.modelName)
+    })
+    curated.push(group[0])
+  }
+  return curated.sort((a, b) => priorityFn(a.modelName) - priorityFn(b.modelName))
+}
 
 function sanitizeGeminiSchema(node: unknown, isRoot = true): unknown {
   if (Array.isArray(node)) {
@@ -238,17 +278,16 @@ function anthropicModelPriority(modelName: string): number {
   return score
 }
 
-const FALLBACK_OLLAMA_MODEL: ModelInfo = {
-  id: 'ollama:qwen3-coder',
+const UNSELECTED_MODEL: ModelInfo = {
+  id: 'unselected',
   providerId: 'ollama',
-  provider: 'Ollama (local)',
-  modelName: 'qwen3-coder',
-  label: 'Qwen3 Coder (local)',
+  provider: 'None configured',
+  modelName: 'unselected',
+  label: 'No model configured',
   ctx: 128_000,
   inRate: 0,
   outRate: 0,
-  caps: ['tools'],
-  local: true,
+  caps: [],
 }
 
 interface CachedProviderModels {
@@ -431,9 +470,7 @@ export class ProviderRegistry {
       const mapped = ProviderRegistry.mapOpenAIModel(raw)
       if (mapped && !dedup.has(mapped.modelName)) dedup.set(mapped.modelName, mapped)
     }
-    return Array.from(dedup.values()).sort(
-      (a, b) => openaiModelPriority(a.modelName) - openaiModelPriority(b.modelName)
-    )
+    return dedupeCanonicalModels(Array.from(dedup.values()), openaiModelPriority)
   }
 
   private async listLiveAnthropicModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
@@ -479,9 +516,7 @@ export class ProviderRegistry {
         dedup.set(mapped.modelName, mapped)
       }
     }
-    return Array.from(dedup.values()).sort(
-      (a, b) => anthropicModelPriority(a.modelName) - anthropicModelPriority(b.modelName)
-    )
+    return dedupeCanonicalModels(Array.from(dedup.values()), anthropicModelPriority)
   }
 
   private async listLiveGoogleModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
@@ -522,9 +557,7 @@ export class ProviderRegistry {
       const mapped = ProviderRegistry.mapGoogleModel(m)
       if (mapped && !dedup.has(mapped.modelName)) dedup.set(mapped.modelName, mapped)
     }
-    return Array.from(dedup.values()).sort(
-      (a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName)
-    )
+    return dedupeCanonicalModels(Array.from(dedup.values()), googleModelPriority)
   }
 
   private async fetchCachedCloudModels(
@@ -536,7 +569,7 @@ export class ProviderRegistry {
   ): Promise<{ ok: boolean; models: ModelInfo[]; statusError?: boolean; error?: string }> {
     if (!apiKey) {
       this.cache.delete(providerId)
-      return { ok: false, models: fallback }
+      return { ok: false, models: [] }
     }
 
     const keyHint = `${apiKey.length}:${apiKey.slice(-4)}`
@@ -561,14 +594,15 @@ export class ProviderRegistry {
       const status = typeof err?.status === 'number' ? err.status : 0
       const statusError = status === 400 || status === 401 || status === 403
       const msg = err?.message || `Unable to fetch ${providerId} models`
+      const models = statusError ? [] : fallback
       this.cache.set(providerId, {
         keyHint,
         fetchedAt: Date.now(),
-        models: fallback,
+        models,
         statusError,
         error: msg,
       })
-      return { ok: false, models: fallback, statusError, error: msg }
+      return { ok: false, models, statusError, error: msg }
     } finally {
       clearTimeout(timer)
     }
@@ -695,7 +729,7 @@ export class ProviderRegistry {
       })
       clearTimeout(timer)
       if (!res.ok) {
-        return { ok: false, models: [FALLBACK_OLLAMA_MODEL], error: `HTTP ${res.status}` }
+        return { ok: false, models: [], error: `HTTP ${res.status}` }
       }
       const data = (await res.json()) as {
         models?: Array<{
@@ -727,11 +761,13 @@ export class ProviderRegistry {
           local: true,
         }
       })
-      return { ok: true, models: list.length > 0 ? list : [FALLBACK_OLLAMA_MODEL] }
+      return list.length > 0
+        ? { ok: true, models: list }
+        : { ok: true, models: [], error: 'No local Ollama models pulled yet (run `ollama pull <model>`).' }
     } catch (err: any) {
       return {
         ok: false,
-        models: [FALLBACK_OLLAMA_MODEL],
+        models: [],
         error: err?.message || 'Ollama not reachable',
       }
     }
@@ -843,7 +879,7 @@ export class ProviderRegistry {
       const p = providers.find((x) => x.id === pid)
       if (p?.status === 'ready' && p.models.length > 0) return p.models[0]
     }
-    return models[0]
+    return models[0] ?? UNSELECTED_MODEL
   }
 
   public async streamChat(params: {
@@ -855,6 +891,9 @@ export class ProviderRegistry {
     onReasoningDelta?: (chunk: string) => void
   }): Promise<StreamTurnResult> {
     const { model } = params
+    if (model.id === 'unselected' || model.modelName === 'unselected') {
+      throw new Error('No active AI provider configured. Add an API key or start local Ollama in Settings -> AI providers.')
+    }
     if (model.providerId === 'ollama') {
       return this.streamOllama(params)
     }
