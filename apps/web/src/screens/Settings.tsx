@@ -153,7 +153,7 @@ function Providers() {
     <div className="space-y-4">
       {s.daemonConnected && (
         <div className="flex items-center justify-between rounded-xl border border-line bg-surface-2/60 px-4 py-2.5 text-[12.5px]">
-          <span className="text-muted">Fetch live models (including free-tier Gemini Flash &amp; local Ollama tags) using your saved credentials.</span>
+          <span className="text-muted">Fetch live available models across Ollama, OpenAI, Anthropic, and Google Gemini using your saved credentials.</span>
           <Button
             size="sm"
             variant="secondary"
@@ -254,6 +254,11 @@ function Providers() {
                       setTestingId(lp.id)
                       try {
                         const res = await s.testProviderConnection(lp.id, undefined, lp.local ? ollamaUrl : undefined)
+                        setOverrides((prev) => {
+                          const next = { ...prev }
+                          delete next[lp.id]
+                          return next
+                        })
                         s.toast(res.message, res.ok ? 'success' : 'danger')
                       } finally {
                         setTestingId(null)

@@ -568,7 +568,13 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(backupJson.credentials).toBe('excluded')
     expect(backupJson.settings.workspaceName).toBe('Phase 4 Lab')
 
-    // 3. Provider key save + delete lifecycle (never leaks key)
+    // 3. Provider key save + delete lifecycle (never leaks key, isolated offline endpoint)
+    const prevOaiBase = process.env.OPENAI_BASE_URL
+    process.env.OPENAI_BASE_URL = 'http://127.0.0.1:9'
+    cleanups.push(() => {
+      if (prevOaiBase === undefined) delete process.env.OPENAI_BASE_URL
+      else process.env.OPENAI_BASE_URL = prevOaiBase
+    })
     const saveKeyRes = await fetch(`${baseUrl}/api/providers/openai/key`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -853,5 +859,255 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     const sse = await turnRes.text()
     expect(seenDeclIssues).toBe(0)
     expect(sse).toContain('Listed repository files using Gemini 2.5 Flash.')
+  }, 35000)
+
+  it('dynamically discovers models for OpenAI, Anthropic, and Ollama and handles 401 key errors cleanly', async () => {
+    const mockOpenAI = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        if (req.headers.authorization === 'Bearer sk-bad-key') {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'Incorrect API key provided' } }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'text-embedding-3-large' },
+              { id: 'whisper-1' },
+              { id: 'gpt-4o-mini' },
+              { id: 'meta-llama/llama-3.3-70b-instruct:free' },
+            ],
+          })
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    let seenAnthropicAlternatingOk = false
+    const mockAnthropic = http.createServer(async (req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && reqUrl.pathname === '/v1/models') {
+        const after = reqUrl.searchParams.get('after_id')
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        if (!after) {
+          res.end(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'claude-sonnet-4-5-20250929',
+                  display_name: 'Claude Sonnet 4.5',
+                  max_input_tokens: 200_000,
+                },
+              ],
+              has_more: true,
+              last_id: 'claude-sonnet-4-5-20250929',
+            })
+          )
+        } else {
+          res.end(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'claude-haiku-4-5-20251001',
+                  display_name: 'Claude Haiku 4.5',
+                  max_input_tokens: 200_000,
+                },
+              ],
+              has_more: false,
+            })
+          )
+        }
+        return
+      }
+      if (req.method === 'POST' && reqUrl.pathname === '/v1/messages') {
+        const chunks: Buffer[] = []
+        for await (const c of req) chunks.push(c as Buffer)
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as {
+          messages: Array<{ role: string }>
+        }
+        seenAnthropicAlternatingOk = parsed.messages.every(
+          (m, i) => i === 0 || m.role !== parsed.messages[i - 1].role
+        )
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'message_start',
+            message: { usage: { input_tokens: 20, cache_read_input_tokens: 0 } },
+          })}\n\n`
+        )
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          })}\n\n`
+        )
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: 'Anthropic stream ok.' },
+          })}\n\n`
+        )
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'message_delta',
+            usage: { output_tokens: 4 },
+          })}\n\n`
+        )
+        res.end()
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    const mockOllama = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: [{ name: 'qwen3:8b', details: { context_length: 65536 } }],
+          })
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    await Promise.all([
+      new Promise<void>((r) => mockOpenAI.listen(0, '127.0.0.1', r)),
+      new Promise<void>((r) => mockAnthropic.listen(0, '127.0.0.1', r)),
+      new Promise<void>((r) => mockOllama.listen(0, '127.0.0.1', r)),
+    ])
+    const oaiPort = (mockOpenAI.address() as { port: number }).port
+    const antPort = (mockAnthropic.address() as { port: number }).port
+    const ollPort = (mockOllama.address() as { port: number }).port
+
+    const prevOai = process.env.OPENAI_BASE_URL
+    const prevAnt = process.env.ANTHROPIC_BASE_URL
+    process.env.OPENAI_BASE_URL = `http://127.0.0.1:${oaiPort}/v1`
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${antPort}/v1`
+    cleanups.push(() => {
+      if (prevOai === undefined) delete process.env.OPENAI_BASE_URL
+      else process.env.OPENAI_BASE_URL = prevOai
+      if (prevAnt === undefined) delete process.env.ANTHROPIC_BASE_URL
+      else process.env.ANTHROPIC_BASE_URL = prevAnt
+    })
+    for (const s of [mockOpenAI, mockAnthropic, mockOllama]) {
+      cleanups.push(
+        () =>
+          new Promise<void>((r) => {
+            s.closeAllConnections?.()
+            s.close(() => r())
+          })
+      )
+    }
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-data-allprov-'))
+    const projDir = makeTempProject({
+      id: 'allprov-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/allprov-proj.git',
+    })
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(projDir, { recursive: true, force: true }))
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      ollamaBaseUrl: `http://127.0.0.1:${ollPort}`,
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'allprov-proj' }),
+    })
+
+    // Bad OpenAI key surfaces 401 error note cleanly
+    const badOaiRes = await fetch(`${baseUrl}/api/providers/openai/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-bad-key' }),
+    })
+    const badOaiProv = ((await badOaiRes.json()) as any).providers.find((p: any) => p.id === 'openai')
+    expect(badOaiProv.status).toBe('error')
+    expect(badOaiProv.note).toContain('Incorrect API key provided')
+
+    // Valid OpenAI key filters non-chat models & keeps :free/chat models
+    const goodOaiRes = await fetch(`${baseUrl}/api/providers/openai/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-good-key' }),
+    })
+    const goodOaiData = (await goodOaiRes.json()) as any
+    const oaiProv = goodOaiData.providers.find((p: any) => p.id === 'openai')
+    expect(oaiProv.status).toBe('ready')
+    expect(oaiProv.models.some((m: any) => m.modelName === 'meta-llama/llama-3.3-70b-instruct:free' && m.inRate === 0)).toBe(true)
+    expect(oaiProv.models.some((m: any) => m.modelName === 'gpt-4o-mini')).toBe(true)
+    expect(oaiProv.models.some((m: any) => m.modelName === 'text-embedding-3-large')).toBe(false)
+
+    // Anthropic key follows pagination and lists Sonnet + Haiku
+    const antRes = await fetch(`${baseUrl}/api/providers/anthropic/key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-ant-valid-1234' }),
+    })
+    const antData = (await antRes.json()) as any
+    const antProv = antData.providers.find((p: any) => p.id === 'anthropic')
+    expect(antProv.status).toBe('ready')
+    expect(antProv.models).toHaveLength(2)
+    expect(antProv.models.some((m: any) => m.modelName === 'claude-haiku-4-5-20251001')).toBe(true)
+
+    // Ollama discovered live qwen3:8b
+    const ollProv = antData.providers.find((p: any) => p.id === 'ollama')
+    expect(ollProv.status).toBe('connected')
+    expect(ollProv.models[0].modelName).toBe('qwen3:8b')
+    expect(ollProv.models[0].caps).toContain('reasoning')
+
+    // Anthropic turn merges consecutive user/tool messages cleanly
+    const chatRes = await fetch(`${baseUrl}/api/chats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: 'claude-sonnet' }),
+    })
+    const { session } = (await chatRes.json()) as any
+    const projSummary = rt.bridge.getActiveProject()
+    session.messages = [
+      { id: 'u1', kind: 'user', text: 'First msg', createdAt: new Date().toISOString() },
+      {
+        id: 't1',
+        kind: 'tool',
+        call: { id: 'c1', server: 'workspace', tool: 'list_files', args: {}, status: 'done', perm: 'read', result: 'ok' },
+        createdAt: new Date().toISOString(),
+      },
+    ]
+    rt.sessions.saveSession(projSummary, session)
+    const antTurn = await fetch(`${baseUrl}/api/chats/${session.id}/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'Reply now',
+        mode: 'Chat',
+        permMode: 'Ask every time',
+        modelId: 'claude-sonnet',
+      }),
+    })
+    const antSse = await antTurn.text()
+    expect(seenAnthropicAlternatingOk).toBe(true)
+    expect(antSse).toContain('Anthropic stream ok.')
   }, 35000)
 })

@@ -27,7 +27,7 @@ export interface StreamTurnResult {
   usage: { input: number; output: number; cached: number; reasoning: number }
 }
 
-const STATIC_CLOUD_MODELS: ModelInfo[] = [
+const OPENAI_FALLBACK_MODELS: ModelInfo[] = [
   {
     id: 'gpt-5',
     providerId: 'openai',
@@ -40,6 +40,31 @@ const STATIC_CLOUD_MODELS: ModelInfo[] = [
     caps: ['tools', 'vision', 'reasoning', 'cache'],
   },
   {
+    id: 'openai:gpt-4.1',
+    providerId: 'openai',
+    provider: 'OpenAI',
+    modelName: 'gpt-4.1',
+    label: 'GPT-4.1',
+    ctx: 1_000_000,
+    inRate: 2,
+    outRate: 8,
+    caps: ['tools', 'vision', 'cache'],
+  },
+  {
+    id: 'openai:gpt-4o-mini',
+    providerId: 'openai',
+    provider: 'OpenAI',
+    modelName: 'gpt-4o-mini',
+    label: 'GPT-4o mini',
+    ctx: 128_000,
+    inRate: 0.15,
+    outRate: 0.6,
+    caps: ['tools', 'vision', 'cache'],
+  },
+]
+
+const ANTHROPIC_FALLBACK_MODELS: ModelInfo[] = [
+  {
     id: 'claude-sonnet',
     providerId: 'anthropic',
     provider: 'Anthropic',
@@ -48,7 +73,29 @@ const STATIC_CLOUD_MODELS: ModelInfo[] = [
     ctx: 200_000,
     inRate: 3,
     outRate: 15,
+    caps: ['tools', 'vision', 'reasoning', 'cache'],
+  },
+  {
+    id: 'anthropic:claude-haiku-4-5',
+    providerId: 'anthropic',
+    provider: 'Anthropic',
+    modelName: 'claude-haiku-4-5',
+    label: 'Claude Haiku 4.5',
+    ctx: 200_000,
+    inRate: 1,
+    outRate: 5,
     caps: ['tools', 'vision', 'cache'],
+  },
+  {
+    id: 'anthropic:claude-opus-4-5',
+    providerId: 'anthropic',
+    provider: 'Anthropic',
+    modelName: 'claude-opus-4-5',
+    label: 'Claude Opus 4.5',
+    ctx: 200_000,
+    inRate: 5,
+    outRate: 25,
+    caps: ['tools', 'vision', 'reasoning', 'cache'],
   },
 ]
 
@@ -99,6 +146,8 @@ const GOOGLE_FALLBACK_MODELS: ModelInfo[] = [
   },
 ]
 
+const OPENAI_SKIP_PATTERN =
+  /^(text-embedding|dall-e|gpt-image|chatgpt-image|tts-|whisper-|omni-moderation|text-moderation|sora-|babbage-|davinci-)|-(embedding|moderation|audio|realtime|transcribe|search)/i
 const GOOGLE_SKIP_PATTERN = /(imagen|veo|embedding|aqa|lyria|tts|native-audio|robotics|computer-use-preview)/i
 const GEMINI_SCHEMA_UNSUPPORTED = new Set(['$schema', 'additionalProperties', 'default', '$id', '$defs', 'definitions'])
 
@@ -159,6 +208,36 @@ function googleModelPriority(modelName: string): number {
   return score
 }
 
+function openaiModelPriority(modelName: string): number {
+  const lower = modelName.toLowerCase()
+  if (lower.endsWith(':free')) return 0
+  if (lower === 'gpt-5') return 2
+  if (lower === 'gpt-5-mini' || lower === 'gpt-4o-mini') return 4
+  if (lower === 'gpt-4.1') return 6
+  if (lower === 'gpt-4.1-mini') return 8
+  if (lower === 'gpt-4o') return 10
+  let score = 30
+  if (lower.startsWith('gpt-5')) score = 14
+  else if (lower.startsWith('o4-') || lower.startsWith('o3')) score = 16
+  else if (lower.startsWith('gpt-4.1')) score = 18
+  else if (lower.startsWith('gpt-4')) score = 22
+  if (/(-\d{4}-\d{2}-\d{2}|preview|latest)$/.test(lower)) score += 10
+  return score
+}
+
+function anthropicModelPriority(modelName: string): number {
+  const lower = modelName.toLowerCase()
+  if (lower.startsWith('claude-sonnet-4-5')) return 0
+  if (lower.startsWith('claude-haiku-4-5')) return 2
+  if (lower.startsWith('claude-opus-4-5')) return 4
+  let score = 25
+  if (lower.includes('sonnet')) score = 8
+  else if (lower.includes('haiku')) score = 10
+  else if (lower.includes('opus')) score = 12
+  if (/-\d{8}$/.test(lower)) score += 6
+  return score
+}
+
 const FALLBACK_OLLAMA_MODEL: ModelInfo = {
   id: 'ollama:qwen3-coder',
   providerId: 'ollama',
@@ -172,15 +251,17 @@ const FALLBACK_OLLAMA_MODEL: ModelInfo = {
   local: true,
 }
 
+interface CachedProviderModels {
+  keyHint: string
+  fetchedAt: number
+  models: ModelInfo[]
+  statusError?: boolean
+  error?: string
+}
+
 export class ProviderRegistry {
   private keysFile: string
-  private googleCache: {
-    keyHint: string
-    fetchedAt: number
-    models: ModelInfo[]
-    statusError?: boolean
-    error?: string
-  } | null = null
+  private cache = new Map<ProviderId, CachedProviderModels>()
 
   constructor(
     private config: DaemonConfig,
@@ -193,20 +274,108 @@ export class ProviderRegistry {
     return (this.settingsStore?.getSettings().ollamaBaseUrl || this.config.ollamaBaseUrl).replace(/\/$/, '')
   }
 
+  private getOpenAIBaseUrl(): string {
+    return (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
+  }
+
+  private getAnthropicBaseUrl(): string {
+    return (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com/v1').replace(/\/$/, '')
+  }
+
   private getGoogleBaseUrl(): string {
     return (process.env.GOOGLE_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '')
   }
 
-  private static parseGoogleErrorMessage(rawText: string, status: number): string {
+  private static parseProviderError(providerLabel: string, rawText: string, status: number): string {
     try {
-      const parsed = JSON.parse(rawText) as { error?: { message?: string; status?: string } }
-      if (parsed?.error?.message) {
-        return `Google Gemini HTTP ${status}: ${parsed.error.message}`
-      }
+      const parsed = JSON.parse(rawText) as { error?: { message?: string }; message?: string }
+      const msg = parsed?.error?.message || parsed?.message
+      if (msg) return `${providerLabel} HTTP ${status}: ${msg}`
     } catch {
       // Ignore parse failures
     }
-    return `Google Gemini HTTP ${status}`
+    return `${providerLabel} HTTP ${status}`
+  }
+
+  private static mapOpenAIModel(raw: { id?: string }): ModelInfo | null {
+    const modelName = String(raw.id || '').trim()
+    if (!modelName) return null
+    if (OPENAI_SKIP_PATTERN.test(modelName)) return null
+    const baseAllowed = /^(gpt-|o1|o3|o4|chatgpt-)/i.test(modelName) || modelName.includes('/') || modelName.endsWith(':free')
+    if (!baseAllowed) return null
+
+    const lower = modelName.toLowerCase()
+    const isFree = lower.endsWith(':free')
+    const isMini = lower.includes('mini') || lower.includes('nano')
+    const isReasoning = /^(o1|o3|o4)|gpt-5|reasoning|-r1\b/i.test(lower)
+    const isVision = /gpt-4o|gpt-4\.1|gpt-5|vision/i.test(lower)
+
+    const caps: string[] = ['tools']
+    if (isVision) caps.push('vision')
+    if (isReasoning) caps.push('reasoning')
+    caps.push('cache')
+
+    const ctx = /gpt-4\.1/i.test(lower) ? 1_000_000 : /gpt-5/i.test(lower) ? 400_000 : 128_000
+    const inRate = isFree ? 0 : isMini ? 0.15 : lower.startsWith('gpt-5') ? 1.25 : 2.5
+    const outRate = isFree ? 0 : isMini ? 0.6 : lower.startsWith('gpt-5') ? 10 : 10
+
+    return {
+      id: modelName === 'gpt-5' ? 'gpt-5' : `openai:${modelName}`,
+      providerId: 'openai',
+      provider: 'OpenAI',
+      modelName,
+      label: modelName,
+      ctx,
+      inRate,
+      outRate,
+      caps,
+    }
+  }
+
+  private static mapAnthropicModel(
+    raw: {
+      id?: string
+      display_name?: string
+      max_input_tokens?: number
+      context_length?: number
+      capabilities?: { vision?: boolean; reasoning?: boolean }
+    },
+    hasSonnetAlias: boolean
+  ): ModelInfo | null {
+    const modelName = String(raw.id || '').trim()
+    if (!modelName) return null
+
+    const lower = modelName.toLowerCase()
+    const isHaiku = lower.includes('haiku')
+    const isOpus = lower.includes('opus')
+    const hasVision = raw.capabilities?.vision !== false && !/^claude-2/i.test(lower)
+    const hasReasoning =
+      raw.capabilities?.reasoning === true ||
+      /(sonnet-4|opus-4|haiku-4|3-7|3\.7)/i.test(lower)
+
+    const caps: string[] = ['tools']
+    if (hasVision) caps.push('vision')
+    if (hasReasoning) caps.push('reasoning')
+    caps.push('cache')
+
+    const useSonnetAlias = !hasSonnetAlias && lower.startsWith('claude-sonnet-4-5')
+
+    return {
+      id: useSonnetAlias ? 'claude-sonnet' : `anthropic:${modelName}`,
+      providerId: 'anthropic',
+      provider: 'Anthropic',
+      modelName,
+      label: raw.display_name?.trim() || modelName,
+      ctx:
+        typeof raw.max_input_tokens === 'number' && raw.max_input_tokens > 0
+          ? raw.max_input_tokens
+          : typeof raw.context_length === 'number' && raw.context_length > 0
+            ? raw.context_length
+            : 200_000,
+      inRate: isHaiku ? 1 : isOpus ? 5 : 3,
+      outRate: isHaiku ? 5 : isOpus ? 25 : 15,
+      caps,
+    }
   }
 
   private static mapGoogleModel(raw: {
@@ -224,8 +393,7 @@ export class ProviderRegistry {
     const lower = modelName.toLowerCase()
     const isGemini = lower.startsWith('gemini-')
     const isPro = isGemini && /\bpro\b/i.test(lower) && !lower.includes('flash')
-    const hasReasoning =
-      raw.thinking === true || isPro || /2\.5|3\.|thinking/i.test(lower)
+    const hasReasoning = raw.thinking === true || isPro || /2\.5|3\.|thinking/i.test(lower)
 
     const caps: string[] = []
     if (isGemini) caps.push('tools', 'vision', 'cache')
@@ -245,10 +413,78 @@ export class ProviderRegistry {
     }
   }
 
-  private async listLiveGoogleModelsRaw(
-    apiKey: string,
-    signal?: AbortSignal
-  ): Promise<Array<{ name?: string; displayName?: string; inputTokenLimit?: number; supportedGenerationMethods?: string[]; thinking?: boolean }>> {
+  private async listLiveOpenAIModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
+    const base = this.getOpenAIBaseUrl()
+    const res = await fetch(`${base}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal,
+    })
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '')
+      const err = new Error(ProviderRegistry.parseProviderError('OpenAI', errText, res.status)) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+    const data = (await res.json()) as { data?: Array<{ id?: string }> }
+    const dedup = new Map<string, ModelInfo>()
+    for (const raw of data.data || []) {
+      const mapped = ProviderRegistry.mapOpenAIModel(raw)
+      if (mapped && !dedup.has(mapped.modelName)) dedup.set(mapped.modelName, mapped)
+    }
+    return Array.from(dedup.values()).sort(
+      (a, b) => openaiModelPriority(a.modelName) - openaiModelPriority(b.modelName)
+    )
+  }
+
+  private async listLiveAnthropicModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
+    const base = this.getAnthropicBaseUrl()
+    const rawItems: Array<{
+      id?: string
+      display_name?: string
+      max_input_tokens?: number
+      context_length?: number
+      capabilities?: { vision?: boolean; reasoning?: boolean }
+    }> = []
+    let afterId = ''
+
+    for (let page = 0; page < 3; page++) {
+      const qs = new URLSearchParams({ limit: '100' })
+      if (afterId) qs.set('after_id', afterId)
+      const res = await fetch(`${base}/models?${qs.toString()}`, {
+        headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        signal,
+      })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '')
+        const err = new Error(ProviderRegistry.parseProviderError('Anthropic', errText, res.status)) as Error & { status?: number }
+        err.status = res.status
+        throw err
+      }
+      const data = (await res.json()) as {
+        data?: typeof rawItems
+        has_more?: boolean
+        last_id?: string
+      }
+      if (Array.isArray(data.data)) rawItems.push(...data.data)
+      if (!data.has_more || !data.last_id) break
+      afterId = data.last_id
+    }
+
+    const dedup = new Map<string, ModelInfo>()
+    let usedSonnetAlias = false
+    for (const raw of rawItems) {
+      const mapped = ProviderRegistry.mapAnthropicModel(raw, usedSonnetAlias)
+      if (mapped && !dedup.has(mapped.modelName)) {
+        if (mapped.id === 'claude-sonnet') usedSonnetAlias = true
+        dedup.set(mapped.modelName, mapped)
+      }
+    }
+    return Array.from(dedup.values()).sort(
+      (a, b) => anthropicModelPriority(a.modelName) - anthropicModelPriority(b.modelName)
+    )
+  }
+
+  private async listLiveGoogleModels(apiKey: string, signal?: AbortSignal): Promise<ModelInfo[]> {
     const base = this.getGoogleBaseUrl()
     const collected: Array<{
       name?: string
@@ -265,25 +501,77 @@ export class ProviderRegistry {
       const res = await fetch(`${base}/v1beta/models?${qs.toString()}`, { signal })
       if (!res.ok) {
         const errText = await res.text().catch(() => '')
-        const err = new Error(ProviderRegistry.parseGoogleErrorMessage(errText, res.status)) as Error & { status?: number }
+        const err = new Error(ProviderRegistry.parseProviderError('Google Gemini', errText, res.status)) as Error & { status?: number }
         err.status = res.status
         throw err
       }
       const data = (await res.json()) as {
-        models?: Array<{
-          name?: string
-          displayName?: string
-          inputTokenLimit?: number
-          supportedGenerationMethods?: string[]
-          thinking?: boolean
-        }>
+        models?: typeof collected
         nextPageToken?: string
       }
       if (Array.isArray(data.models)) collected.push(...data.models)
       if (!data.nextPageToken) break
       pageToken = data.nextPageToken
     }
-    return collected
+
+    const dedup = new Map<string, ModelInfo>()
+    for (const m of collected) {
+      if (!Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) {
+        continue
+      }
+      const mapped = ProviderRegistry.mapGoogleModel(m)
+      if (mapped && !dedup.has(mapped.modelName)) dedup.set(mapped.modelName, mapped)
+    }
+    return Array.from(dedup.values()).sort(
+      (a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName)
+    )
+  }
+
+  private async fetchCachedCloudModels(
+    providerId: Exclude<ProviderId, 'ollama'>,
+    apiKey: string | null,
+    fallback: ModelInfo[],
+    loader: (key: string, signal: AbortSignal) => Promise<ModelInfo[]>,
+    forceRefresh = false
+  ): Promise<{ ok: boolean; models: ModelInfo[]; statusError?: boolean; error?: string }> {
+    if (!apiKey) {
+      this.cache.delete(providerId)
+      return { ok: false, models: fallback }
+    }
+
+    const keyHint = `${apiKey.length}:${apiKey.slice(-4)}`
+    const cached = this.cache.get(providerId)
+    if (!forceRefresh && cached && cached.keyHint === keyHint && Date.now() - cached.fetchedAt < 60_000) {
+      return {
+        ok: !cached.error,
+        models: cached.models,
+        statusError: cached.statusError,
+        error: cached.error,
+      }
+    }
+
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 4500)
+    try {
+      const live = await loader(apiKey, ac.signal)
+      const models = live.length > 0 ? live : fallback
+      this.cache.set(providerId, { keyHint, fetchedAt: Date.now(), models })
+      return { ok: true, models }
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 0
+      const statusError = status === 400 || status === 401 || status === 403
+      const msg = err?.message || `Unable to fetch ${providerId} models`
+      this.cache.set(providerId, {
+        keyHint,
+        fetchedAt: Date.now(),
+        models: fallback,
+        statusError,
+        error: msg,
+      })
+      return { ok: false, models: fallback, statusError, error: msg }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   private readSavedKeys(): Partial<Record<ProviderId, string>> {
@@ -317,9 +605,7 @@ export class ProviderRegistry {
         fs.chmodSync(this.keysFile, 0o600)
       }
     }
-    if (providerId === 'google') {
-      this.googleCache = null
-    }
+    this.cache.delete(providerId)
     return { keyHint: trimmed ? trimmed.slice(-4) : null }
   }
 
@@ -343,13 +629,16 @@ export class ProviderRegistry {
         if (!res.ok) {
           return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `HTTP ${res.status}` }
         }
-        const data = (await res.json()) as { models?: unknown[] }
-        const count = Array.isArray(data.models) ? data.models.length : 0
+        const data = (await res.json()) as { models?: Array<{ name?: string }> }
+        const names = (data.models || []).map((m) => m.name).filter(Boolean)
+        const sample = names.slice(0, 3).join(', ')
         return {
           ok: true,
           latencyMs: Date.now() - t0,
-          modelCount: count,
-          message: `Ollama connected (${count} model${count === 1 ? '' : 's'})`,
+          modelCount: names.length,
+          message: sample
+            ? `Ollama connected (${names.length} models: ${sample})`
+            : `Ollama connected (${names.length} model${names.length === 1 ? '' : 's'})`,
         }
       }
 
@@ -357,52 +646,24 @@ export class ProviderRegistry {
       if (!apiKey) {
         return { ok: false, latencyMs: 0, modelCount: 0, message: 'No API key configured' }
       }
+      if (!candidateKey) this.cache.delete(providerId)
 
-      if (providerId === 'openai') {
-        const base = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
-        const res = await fetch(`${base}/models`, {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: ac.signal,
-        })
-        if (!res.ok) {
-          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `OpenAI HTTP ${res.status}` }
-        }
-        const data = (await res.json()) as { data?: unknown[] }
-        const count = Array.isArray(data.data) ? data.data.length : 0
-        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `OpenAI verified (${count} models)` }
+      const loader =
+        providerId === 'openai'
+          ? (k: string, s: AbortSignal) => this.listLiveOpenAIModels(k, s)
+          : providerId === 'anthropic'
+            ? (k: string, s: AbortSignal) => this.listLiveAnthropicModels(k, s)
+            : (k: string, s: AbortSignal) => this.listLiveGoogleModels(k, s)
+
+      const label = providerId === 'openai' ? 'OpenAI' : providerId === 'anthropic' ? 'Anthropic' : 'Gemini'
+      const models = await loader(apiKey, ac.signal)
+      const sample = models.slice(0, 3).map((m) => m.modelName).join(', ')
+      return {
+        ok: true,
+        latencyMs: Date.now() - t0,
+        modelCount: models.length,
+        message: sample ? `${label} verified (${models.length} models: ${sample})` : `${label} verified (${models.length} models)`,
       }
-
-      if (providerId === 'anthropic') {
-        const res = await fetch('https://api.anthropic.com/v1/models', {
-          headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-          signal: ac.signal,
-        })
-        if (!res.ok) {
-          return { ok: false, latencyMs: Date.now() - t0, modelCount: 0, message: `Anthropic HTTP ${res.status}` }
-        }
-        const data = (await res.json()) as { data?: unknown[] }
-        const count = Array.isArray(data.data) ? data.data.length : 0
-        return { ok: true, latencyMs: Date.now() - t0, modelCount: count, message: `Anthropic verified (${count} models)` }
-      }
-
-      if (providerId === 'google') {
-        if (!candidateKey) this.googleCache = null
-        const rawModels = await this.listLiveGoogleModelsRaw(apiKey, ac.signal)
-        const chatModels = rawModels
-          .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-          .map((m) => ProviderRegistry.mapGoogleModel(m))
-          .filter((m): m is ModelInfo => Boolean(m))
-          .sort((a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName))
-
-        const sample = chatModels.slice(0, 3).map((m) => m.modelName).join(', ')
-        const msg =
-          chatModels.length > 0
-            ? `Gemini verified (${chatModels.length} chat models: ${sample})`
-            : `Gemini verified (${rawModels.length} models)`
-        return { ok: true, latencyMs: Date.now() - t0, modelCount: chatModels.length || rawModels.length, message: msg }
-      }
-
-      return { ok: false, latencyMs: 0, modelCount: 0, message: `Unsupported provider '${providerId}'` }
     } catch (err: any) {
       return {
         ok: false,
@@ -443,18 +704,29 @@ export class ProviderRegistry {
           capabilities?: string[]
         }>
       }
-      const list = (data.models || []).map((m) => ({
-        id: `ollama:${m.name}`,
-        providerId: 'ollama' as const,
-        provider: 'Ollama (local)',
-        modelName: m.name,
-        label: `${m.name} (Ollama)`,
-        ctx: m.details?.context_length || 128_000,
-        inRate: 0,
-        outRate: 0,
-        caps: m.capabilities || ['tools'],
-        local: true,
-      }))
+      const list = (data.models || []).map((m) => {
+        const lower = m.name.toLowerCase()
+        const caps =
+          m.capabilities && m.capabilities.length > 0
+            ? m.capabilities
+            : [
+                'tools',
+                ...(/(vision|llava|vl\b)/i.test(lower) ? ['vision'] : []),
+                ...(/(r1|qwen3|thinking|qwq)/i.test(lower) ? ['reasoning'] : []),
+              ]
+        return {
+          id: `ollama:${m.name}`,
+          providerId: 'ollama' as const,
+          provider: 'Ollama (local)',
+          modelName: m.name,
+          label: `${m.name} (Ollama)`,
+          ctx: m.details?.context_length || 128_000,
+          inRate: 0,
+          outRate: 0,
+          caps,
+          local: true,
+        }
+      })
       return { ok: true, models: list.length > 0 ? list : [FALLBACK_OLLAMA_MODEL] }
     } catch (err: any) {
       return {
@@ -465,68 +737,6 @@ export class ProviderRegistry {
     }
   }
 
-  private async fetchGoogleModels(
-    apiKey: string | null,
-    forceRefresh = false
-  ): Promise<{ ok: boolean; models: ModelInfo[]; statusError?: boolean; error?: string }> {
-    if (!apiKey) {
-      this.googleCache = null
-      return { ok: false, models: GOOGLE_FALLBACK_MODELS }
-    }
-
-    const hint = `${apiKey.length}:${apiKey.slice(-4)}`
-    if (
-      !forceRefresh &&
-      this.googleCache &&
-      this.googleCache.keyHint === hint &&
-      Date.now() - this.googleCache.fetchedAt < 60_000
-    ) {
-      return {
-        ok: !this.googleCache.error,
-        models: this.googleCache.models,
-        statusError: this.googleCache.statusError,
-        error: this.googleCache.error,
-      }
-    }
-
-    const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), 4500)
-    try {
-      const rawModels = await this.listLiveGoogleModelsRaw(apiKey, ac.signal)
-      const dedup = new Map<string, ModelInfo>()
-      for (const m of rawModels) {
-        if (!Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) {
-          continue
-        }
-        const mapped = ProviderRegistry.mapGoogleModel(m)
-        if (mapped && !dedup.has(mapped.modelName)) {
-          dedup.set(mapped.modelName, mapped)
-        }
-      }
-
-      const sorted = Array.from(dedup.values()).sort(
-        (a, b) => googleModelPriority(a.modelName) - googleModelPriority(b.modelName)
-      )
-      const models = sorted.length > 0 ? sorted : GOOGLE_FALLBACK_MODELS
-      this.googleCache = { keyHint: hint, fetchedAt: Date.now(), models }
-      return { ok: true, models }
-    } catch (err: any) {
-      const status = typeof err?.status === 'number' ? err.status : 0
-      const statusError = status === 400 || status === 401 || status === 403
-      const msg = err?.message || 'Unable to fetch Gemini models'
-      this.googleCache = {
-        keyHint: hint,
-        fetchedAt: Date.now(),
-        models: GOOGLE_FALLBACK_MODELS,
-        statusError,
-        error: msg,
-      }
-      return { ok: false, models: GOOGLE_FALLBACK_MODELS, statusError, error: msg }
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
   public async listProvidersAndModels(forceRefresh = false): Promise<{
     providers: ProviderSummary[]
     models: ModelInfo[]
@@ -534,9 +744,29 @@ export class ProviderRegistry {
     const openaiKey = this.getApiKey('openai')
     const anthropicKey = this.getApiKey('anthropic')
     const googleKey = this.getApiKey('google')
-    const [ollama, google] = await Promise.all([
+    const [ollama, openai, anthropic, google] = await Promise.all([
       this.fetchOllamaModels(),
-      this.fetchGoogleModels(googleKey, forceRefresh),
+      this.fetchCachedCloudModels(
+        'openai',
+        openaiKey,
+        OPENAI_FALLBACK_MODELS,
+        (k, s) => this.listLiveOpenAIModels(k, s),
+        forceRefresh
+      ),
+      this.fetchCachedCloudModels(
+        'anthropic',
+        anthropicKey,
+        ANTHROPIC_FALLBACK_MODELS,
+        (k, s) => this.listLiveAnthropicModels(k, s),
+        forceRefresh
+      ),
+      this.fetchCachedCloudModels(
+        'google',
+        googleKey,
+        GOOGLE_FALLBACK_MODELS,
+        (k, s) => this.listLiveGoogleModels(k, s),
+        forceRefresh
+      ),
     ])
 
     const providers: ProviderSummary[] = [
@@ -553,20 +783,22 @@ export class ProviderRegistry {
       {
         id: 'openai',
         name: 'OpenAI',
-        status: openaiKey ? 'ready' : 'not_configured',
-        endpoint: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+        status: !openaiKey ? 'not_configured' : openai.statusError ? 'error' : 'ready',
+        endpoint: this.getOpenAIBaseUrl(),
         keyHint: openaiKey ? openaiKey.slice(-4) : null,
         local: false,
-        models: STATIC_CLOUD_MODELS.filter((m) => m.providerId === 'openai'),
+        models: openai.models,
+        note: openai.error,
       },
       {
         id: 'anthropic',
         name: 'Anthropic',
-        status: anthropicKey ? 'ready' : 'not_configured',
-        endpoint: 'https://api.anthropic.com/v1',
+        status: !anthropicKey ? 'not_configured' : anthropic.statusError ? 'error' : 'ready',
+        endpoint: this.getAnthropicBaseUrl(),
         keyHint: anthropicKey ? anthropicKey.slice(-4) : null,
         local: false,
-        models: STATIC_CLOUD_MODELS.filter((m) => m.providerId === 'anthropic'),
+        models: anthropic.models,
+        note: anthropic.error,
       },
       {
         id: 'google',
@@ -580,7 +812,7 @@ export class ProviderRegistry {
       },
     ]
 
-    const models = [...ollama.models, ...STATIC_CLOUD_MODELS, ...google.models]
+    const models = [...ollama.models, ...openai.models, ...anthropic.models, ...google.models]
     return { providers, models }
   }
 
@@ -591,8 +823,16 @@ export class ProviderRegistry {
       const exact = models.find((m) => m.id === targetId || m.modelName === targetId)
       if (exact) return exact
       if (targetId === 'gemini-pro') {
-        const gemPro = models.find((m) => m.modelName === 'gemini-2.5-pro' || m.providerId === 'google')
-        if (gemPro) return gemPro
+        const gem = models.find((m) => m.modelName === 'gemini-2.5-pro' || m.providerId === 'google')
+        if (gem) return gem
+      }
+      if (targetId === 'claude-sonnet') {
+        const ant = models.find((m) => m.providerId === 'anthropic')
+        if (ant) return ant
+      }
+      if (targetId === 'gpt-5') {
+        const oai = models.find((m) => m.providerId === 'openai')
+        if (oai) return oai
       }
     }
     const ollama = providers.find((p) => p.id === 'ollama')
@@ -779,7 +1019,7 @@ export class ProviderRegistry {
     if (!apiKey) {
       throw new Error('OpenAI API key is not configured. Add it in Settings or OPENAI_API_KEY env.')
     }
-    const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
+    const baseUrl = this.getOpenAIBaseUrl()
     const oaiMessages = params.messages.map((m) => {
       if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
         return {
@@ -823,7 +1063,7 @@ export class ProviderRegistry {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => `HTTP ${res.status}`)
-      throw new Error(`OpenAI error (${res.status}): ${errText}`)
+      throw new Error(ProviderRegistry.parseProviderError('OpenAI', errText, res.status))
     }
 
     const reader = res.body.getReader()
@@ -917,7 +1157,7 @@ export class ProviderRegistry {
       .map((m) => m.content)
       .join('\n\n')
 
-    const nonSystem = params.messages
+    const rawNonSystem = params.messages
       .filter((m) => m.role !== 'system')
       .map((m) => {
         if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
@@ -926,16 +1166,29 @@ export class ProviderRegistry {
           for (const tc of m.toolCalls) {
             blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args })
           }
-          return { role: 'assistant', content: blocks }
+          return { role: 'assistant' as const, content: blocks }
         }
         if (m.role === 'tool') {
           return {
-            role: 'user',
+            role: 'user' as const,
             content: [{ type: 'tool_result', tool_use_id: m.toolCallId, content: m.content }],
           }
         }
-        return { role: m.role, content: m.content }
+        return {
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: [{ type: 'text', text: m.content }] as any[],
+        }
       })
+
+    const nonSystem: Array<{ role: 'user' | 'assistant'; content: any[] }> = []
+    for (const item of rawNonSystem) {
+      const prev = nonSystem[nonSystem.length - 1]
+      if (prev && prev.role === item.role) {
+        prev.content.push(...item.content)
+      } else {
+        nonSystem.push({ role: item.role, content: [...item.content] })
+      }
+    }
 
     const body: Record<string, unknown> = {
       model: params.model.modelName,
@@ -952,7 +1205,7 @@ export class ProviderRegistry {
       }))
     }
 
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await fetch(`${this.getAnthropicBaseUrl()}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -965,7 +1218,7 @@ export class ProviderRegistry {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => `HTTP ${res.status}`)
-      throw new Error(`Anthropic error (${res.status}): ${errText}`)
+      throw new Error(ProviderRegistry.parseProviderError('Anthropic', errText, res.status))
     }
 
     const reader = res.body.getReader()
@@ -1130,7 +1383,7 @@ export class ProviderRegistry {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => `HTTP ${res.status}`)
-      throw new Error(ProviderRegistry.parseGoogleErrorMessage(errText, res.status))
+      throw new Error(ProviderRegistry.parseProviderError('Google Gemini', errText, res.status))
     }
 
     const reader = res.body.getReader()
