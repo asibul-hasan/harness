@@ -673,6 +673,7 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
   it('fetches free-tier Gemini models dynamically and runs Agent turns with sanitized MCP schemas', async () => {
     let seenDeclIssues = 0
     let turnRound = 0
+    let flash503Injected = false
     const mockGoogle = http.createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const c of req) chunks.push(c as Buffer)
@@ -749,6 +750,12 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
         for (const decl of parsed.tools?.[0]?.functionDeclarations || []) {
           if (decl.parameters) checkSchema(decl.parameters)
         }
+        if (!flash503Injected) {
+          flash503Injected = true
+          res.writeHead(503, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'This model is currently experiencing high demand.' } }))
+          return
+        }
         turnRound += 1
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         if (turnRound === 1) {
@@ -796,10 +803,14 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     await new Promise<void>((resolve) => mockGoogle.listen(0, '127.0.0.1', resolve))
     const gPort = (mockGoogle.address() as { port: number }).port
     const prevGoogleBase = process.env.GOOGLE_BASE_URL
+    const prevRetryBase = process.env.AIDLY_RETRY_BASE_MS
     process.env.GOOGLE_BASE_URL = `http://127.0.0.1:${gPort}`
+    process.env.AIDLY_RETRY_BASE_MS = '10'
     cleanups.push(() => {
       if (prevGoogleBase === undefined) delete process.env.GOOGLE_BASE_URL
       else process.env.GOOGLE_BASE_URL = prevGoogleBase
+      if (prevRetryBase === undefined) delete process.env.AIDLY_RETRY_BASE_MS
+      else process.env.AIDLY_RETRY_BASE_MS = prevRetryBase
     })
     cleanups.push(
       () =>

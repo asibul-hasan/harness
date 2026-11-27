@@ -369,16 +369,47 @@ export class ProviderRegistry {
       const parsed = JSON.parse(rawText) as { error?: { message?: string }; message?: string }
       const msg = parsed?.error?.message || parsed?.message
       if (msg) {
-        const quotaHint =
+        const hint =
           providerLabel === 'Google Gemini' && status === 429
             ? ' (Google AI Pro web subscriptions are separate from Gemini Developer API billing; try a free-tier Flash model like gemini-2.5-flash or link Cloud Billing in Google AI Studio.)'
-            : ''
-        return `${providerLabel} HTTP ${status}: ${msg}${quotaHint}`
+            : providerLabel === 'Google Gemini' && status === 503
+              ? ' (Retried automatically; HTTP 503 is temporary backend high demand across Google shared endpoints, including Pro accounts — retry shortly or switch to Gemini 2.5 Flash-Lite / Gemini 2.0 Flash.)'
+              : ''
+        return `${providerLabel} HTTP ${status}: ${msg}${hint}`
       }
     } catch {
       // Ignore parse failures
     }
     return `${providerLabel} HTTP ${status}`
+  }
+
+  private async fetchWithTransientRetry(url: string, init: RequestInit, maxRetries = 2): Promise<Response> {
+    const rawBase = Number(process.env.AIDLY_RETRY_BASE_MS)
+    const baseDelay = Number.isFinite(rawBase) && rawBase >= 0 ? rawBase : 900
+    const transient = new Set([429, 500, 502, 503, 504, 529])
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(url, init)
+      if (res.ok || attempt >= maxRetries || !transient.has(res.status) || init.signal?.aborted) {
+        return res
+      }
+      await res.body?.cancel().catch(() => {})
+      const retryAfterSec = Number(res.headers.get('retry-after') || '0')
+      const delayMs =
+        retryAfterSec > 0 && retryAfterSec <= 10
+          ? retryAfterSec * 1000
+          : Math.round(baseDelay * Math.pow(2, attempt) + Math.random() * Math.min(150, baseDelay))
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        }
+        const timer = setTimeout(() => {
+          init.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, delayMs)
+        init.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
   }
 
   private static mapOpenAIModel(raw: { id?: string }): ModelInfo | null {
@@ -1135,7 +1166,7 @@ export class ProviderRegistry {
       }))
     }
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await this.fetchWithTransientRetry(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1289,7 +1320,7 @@ export class ProviderRegistry {
       }))
     }
 
-    const res = await fetch(`${this.getAnthropicBaseUrl()}/messages`, {
+    const res = await this.fetchWithTransientRetry(`${this.getAnthropicBaseUrl()}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1458,7 +1489,7 @@ export class ProviderRegistry {
       modelName
     )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`
 
-    const res = await fetch(url, {
+    const res = await this.fetchWithTransientRetry(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
