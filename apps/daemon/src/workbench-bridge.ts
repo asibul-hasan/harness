@@ -12,7 +12,7 @@ import {
   type ActiveProjectContext,
 } from '@workbench/agent-workspace-mcp/core'
 import type { DaemonConfig } from './config.js'
-import type { ProjectSummary } from './types.js'
+import type { InstructionLayerItem, ProjectSummary, RepoSummary } from './types.js'
 
 const PROFILE_COLORS: Record<'office' | 'personal', string[]> = {
   office: ['#F59E0B', '#D97706', '#EA580C'],
@@ -127,6 +127,16 @@ export class WorkbenchBridge {
       const statusOut = runGit(['status', '--porcelain'], ctx.rootPath)
       const dirtyCount = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0
       const branch = verification.branch || ctx.manifest.repository.default_branch || 'main'
+      const privateEntriesDir = path.join(
+        process.env.WORKBENCH_MEMORY_DIR || path.join(os.homedir(), '.local', 'share', 'agent-memory'),
+        ctx.manifest.profile,
+        ctx.manifest.project_id.toLowerCase(),
+        'entries'
+      )
+      let memEntries = 0
+      if (fs.existsSync(privateEntriesDir)) {
+        memEntries = fs.readdirSync(privateEntriesDir).filter((f) => f.endsWith('.md')).length
+      }
 
       return {
         id: ctx.manifest.project_id,
@@ -141,6 +151,7 @@ export class WorkbenchBridge {
         expectedEmail: ctx.manifest.repository.expected_git_email,
         color: colorForProject(ctx.manifest.project_id, ctx.manifest.profile),
         dirtyCount,
+        memEntries,
         verification,
         manifest: ctx.manifest,
       }
@@ -383,5 +394,285 @@ export class WorkbenchBridge {
         resolve({ exitCode: 1, output: err.message })
       })
     })
+  }
+
+  public createProject(params: {
+    profile: 'office' | 'personal'
+    name: string
+    dir?: string
+    expectedEmail?: string
+    remoteOrigin?: string
+    description?: string
+  }): ProjectSummary {
+    const slugName = params.name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    if (!slugName) {
+      throw new Error('Project name must contain alphanumeric characters.')
+    }
+
+    const { profileYaml } = this.getProfileConfig(params.profile)
+    const defaultEmail =
+      profileYaml?.git?.identity_email ||
+      (params.profile === 'office' ? 'pridesys.8004@gmail.com' : 'asibulhasan23@gmail.com')
+    const defaultName =
+      profileYaml?.git?.identity_name ||
+      (params.profile === 'office' ? 'Asibul Hasan (Office)' : 'Asibul Hasan (Personal)')
+    const sshHost =
+      profileYaml?.git?.ssh_host_alias ||
+      (params.profile === 'office' ? 'github-office' : 'github-personal')
+
+    const expectedEmail = (params.expectedEmail || defaultEmail).trim()
+    const remoteOrigin = (params.remoteOrigin || `git@${sshHost}:${slugName}/${slugName}.git`).trim()
+
+    let targetDir = params.dir?.trim()
+      ? params.dir.trim().replace(/^~(?=$|[\\/])/, os.homedir())
+      : path.join(
+          os.homedir(),
+          'Development',
+          params.profile === 'office' ? 'Office' : 'Personal',
+          slugName
+        )
+    targetDir = path.resolve(targetDir)
+
+    fs.mkdirSync(path.join(targetDir, '.agent', 'memory'), { recursive: true })
+    fs.mkdirSync(path.join(targetDir, '.agent', 'skills'), { recursive: true })
+    fs.mkdirSync(path.join(targetDir, '.agent', 'runbooks', 'scripts'), { recursive: true })
+
+    if (!fs.existsSync(path.join(targetDir, '.git'))) {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: targetDir, stdio: 'ignore' })
+    }
+    execFileSync('git', ['config', 'user.name', defaultName], { cwd: targetDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', expectedEmail], { cwd: targetDir, stdio: 'ignore' })
+    const existingRemote = runGit(['remote', 'get-url', 'origin'], targetDir)
+    if (!existingRemote && remoteOrigin) {
+      execFileSync('git', ['remote', 'add', 'origin', remoteOrigin], { cwd: targetDir, stdio: 'ignore' })
+    }
+
+    const manifestYaml = [
+      'schema_version: "1.0.0"',
+      `project_id: "${slugName}"`,
+      `name: "${slugName}"`,
+      `description: "${(params.description || `Isolated project mind for ${slugName}`).replace(/"/g, '\\"')}"`,
+      `profile: "${params.profile}"`,
+      '',
+      'repository:',
+      `  remote_origin: "${remoteOrigin}"`,
+      '  default_branch: "main"',
+      `  expected_git_email: "${expectedEmail}"`,
+      '',
+      'stack:',
+      '  language: "typescript"',
+      '  framework: "nodejs"',
+      '  database: "postgresql"',
+      '  runtime: "node-24"',
+      '',
+      'commands:',
+      '  install: "npm install"',
+      '  lint: "npm run lint"',
+      '  test: "npm test"',
+      '  build: "npm run build"',
+      '',
+      'memory:',
+      '  local_path: ".agent/memory"',
+      '  allow_auto_sync: false',
+      '',
+      'servers:',
+      '  allowed_server_ids: []',
+      '',
+    ].join('\n')
+    fs.writeFileSync(path.join(targetDir, '.agent', 'project.yaml'), manifestYaml, 'utf-8')
+
+    const copyTpl = (relSrc: string, relDst: string, fallback: string) => {
+      const dst = path.join(targetDir, relDst)
+      if (fs.existsSync(dst)) return
+      const src = path.join(this.config.workbenchRoot, 'templates', relSrc)
+      const content = fs.existsSync(src) ? fs.readFileSync(src, 'utf-8') : fallback
+      fs.writeFileSync(dst, content, 'utf-8')
+    }
+
+    copyTpl('project/STATUS.md', '.agent/STATUS.md', `# Status: ${slugName}\n\n## Now\nInitialized.\n`)
+    copyTpl('project/CONTEXT.md', '.agent/CONTEXT.md', `# Context: ${slugName}\n\nIsolated architecture context.\n`)
+    copyTpl('project/DECISIONS.md', '.agent/DECISIONS.md', `# Architecture Decision Records: ${slugName}\n`)
+    copyTpl('project/SERVER_RUNBOOK.md', '.agent/SERVER_RUNBOOK.md', `# Server Runbook: ${slugName}\n`)
+    copyTpl('project/skills/README.md', '.agent/skills/README.md', '# Project Skills\n')
+    copyTpl('project/runbooks/scripts/README.md', '.agent/runbooks/scripts/README.md', '# Runbook Scripts\n')
+    copyTpl('memory/PENDING_MEMORY.md', '.agent/memory/pending-memory.md', '# Pending Memory Proposals\n')
+    copyTpl('project/AGENTS.md', 'AGENTS.md', `# ${slugName}\n\n- Keep work scoped inside this repository.\n`)
+
+    for (const memFile of ['architecture.md', 'development-rules.md', 'decisions.md', 'progress.md']) {
+      const p = path.join(targetDir, '.agent', 'memory', memFile)
+      if (!fs.existsSync(p)) fs.writeFileSync(p, '', 'utf-8')
+    }
+
+    const memReadme = path.join(targetDir, '.agent', 'memory', 'README.md')
+    if (!fs.existsSync(memReadme)) {
+      fs.writeFileSync(
+        memReadme,
+        `# Project Memory: ${slugName}\n\nIsolated project knowledge store.\n`,
+        'utf-8'
+      )
+    }
+
+    const gitignore = path.join(targetDir, '.gitignore')
+    if (!fs.existsSync(gitignore)) {
+      fs.writeFileSync(
+        gitignore,
+        '.env\n.env.*\nnode_modules/\ndist/\nbuild/\n*.log\n.DS_Store\n',
+        'utf-8'
+      )
+    }
+
+    return this.registerProject(targetDir)
+  }
+
+  public fixProjectIdentity(projectId: string): ProjectSummary {
+    const target = this.listProjects().find((p) => p.id === projectId)
+    if (!target) {
+      throw new Error(`Project '${projectId}' is not registered.`)
+    }
+    const { profileYaml } = this.getProfileConfig(target.profile)
+    const gitName =
+      profileYaml?.git?.identity_name ||
+      (target.profile === 'office' ? 'Asibul Hasan (Office)' : 'Asibul Hasan (Personal)')
+    const gitEmail = target.expectedEmail || profileYaml?.git?.identity_email
+    if (!gitEmail) {
+      throw new Error(`No expected_git_email configured for '${projectId}'.`)
+    }
+
+    execFileSync('git', ['config', 'user.name', gitName], { cwd: target.rootPath, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', gitEmail], { cwd: target.rootPath, stdio: 'ignore' })
+    const updated = this.summarizeProject(target.rootPath)
+    if (!updated) throw new Error('Failed re-evaluating project after fixing identity.')
+    return updated
+  }
+
+  public listRepositories(): RepoSummary[] {
+    return this.listProjects().map((p) => {
+      let ahead = 0
+      let behind = 0
+      const counts = runGit(['rev-list', '--left-right', '--count', '@{u}...HEAD'], p.rootPath)
+      if (counts) {
+        const [behindRaw, aheadRaw] = counts.split(/\s+/)
+        behind = Number(behindRaw) || 0
+        ahead = Number(aheadRaw) || 0
+      }
+      const lastActivity = runGit(['log', '-1', '--format=%cr'], p.rootPath) || 'No commits yet'
+      const slug = p.remote.includes(':') && !p.remote.startsWith('http')
+        ? p.remote.split(':')[1]?.replace(/\.git$/, '') || p.name
+        : p.remote.replace(/^https?:\/\/[^/]+\//, '').replace(/\.git$/, '') || p.name
+
+      return {
+        projectId: p.id,
+        projectName: p.name,
+        projectColor: p.color,
+        name: slug,
+        path: p.rootPath,
+        displayRoot: p.displayRoot,
+        branch: p.branch,
+        ahead,
+        behind,
+        dirtyCount: p.dirtyCount,
+        remote: p.remote,
+        lang: p.manifest.stack?.language || 'typescript',
+        lastActivity,
+        expectedEmail: p.expectedEmail,
+        activeEmail: p.identity,
+        identityMatch: p.verification.checks.find((c) => c.id === 'git_identity')?.status === 'pass',
+        remoteValid: p.verification.checks.find((c) => c.id === 'remote_alignment')?.status !== 'fail',
+      }
+    })
+  }
+
+  public getInstructionLayers(project: ProjectSummary): InstructionLayerItem[] {
+    const readOrEmpty = (p: string) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : '')
+    return [
+      {
+        id: 'global',
+        name: 'Global',
+        file: toDisplayPath(path.join(this.config.workbenchRoot, 'core', 'GLOBAL_RULES.md')),
+        scope: 'All projects',
+        body: readOrEmpty(path.join(this.config.workbenchRoot, 'core', 'GLOBAL_RULES.md')),
+      },
+      {
+        id: 'project',
+        name: `Project · ${project.name}`,
+        file: `${project.displayRoot}/AGENTS.md`,
+        scope: project.name,
+        body: readOrEmpty(path.join(project.rootPath, 'AGENTS.md')),
+      },
+      {
+        id: 'path',
+        name: 'Context · CONTEXT.md',
+        file: `${project.displayRoot}/.agent/CONTEXT.md`,
+        scope: '.agent/CONTEXT.md',
+        body: readOrEmpty(path.join(project.rootPath, '.agent', 'CONTEXT.md')),
+      },
+      {
+        id: 'session',
+        name: 'Handoff · STATUS.md',
+        file: `${project.displayRoot}/.agent/STATUS.md`,
+        scope: '.agent/STATUS.md',
+        body: readOrEmpty(path.join(project.rootPath, '.agent', 'STATUS.md')),
+      },
+    ]
+  }
+
+  public saveInstructionLayer(
+    project: ProjectSummary,
+    layerId: InstructionLayerItem['id'],
+    body: string
+  ): InstructionLayerItem[] {
+    if (layerId === 'global') {
+      const target = path.join(this.config.workbenchRoot, 'core', 'GLOBAL_RULES.md')
+      fs.writeFileSync(target, body, 'utf-8')
+      return this.getInstructionLayers(project)
+    }
+
+    if (!project.verification.passed) {
+      throw new Error(
+        `8-point boundary check failed for '${project.id}'. Editing project rules is blocked.`
+      )
+    }
+
+    const rel =
+      layerId === 'project'
+        ? 'AGENTS.md'
+        : layerId === 'path'
+          ? '.agent/CONTEXT.md'
+          : '.agent/STATUS.md'
+    const abs = this.resolveJailedPath(project, rel)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, body, 'utf-8')
+    return this.getInstructionLayers(project)
+  }
+
+  public listDirectories(dirPath?: string): {
+    current: string
+    parent: string | null
+    entries: Array<{ name: string; path: string; hasProject: boolean }>
+  } {
+    const start = dirPath?.trim()
+      ? path.resolve(dirPath.trim().replace(/^~(?=$|[\\/])/, os.homedir()))
+      : os.homedir()
+    if (!fs.existsSync(start) || !fs.statSync(start).isDirectory()) {
+      throw new Error(`Directory not found: ${start}`)
+    }
+    const parentRaw = path.dirname(start)
+    const parent = parentRaw !== start ? parentRaw : null
+    const entries: Array<{ name: string; path: string; hasProject: boolean }> = []
+    for (const d of fs.readdirSync(start, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name.startsWith('.')) continue
+      const full = path.join(start, d.name)
+      entries.push({
+        name: d.name,
+        path: full,
+        hasProject: fs.existsSync(path.join(full, '.agent', 'project.yaml')),
+      })
+    }
+    entries.sort((a, b) => Number(b.hasProject) - Number(a.hasProject) || a.name.localeCompare(b.name))
+    return { current: start, parent, entries: entries.slice(0, 120) }
   }
 }

@@ -102,7 +102,9 @@ export function Sidebar() {
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-muted">
               <span className={cx('size-1.5 rounded-full', s.daemonConnected ? 'bg-success' : 'bg-accent')} />
-              {s.daemonConnected ? `Online · ${profileLabel}` : `Local preview · ${profileLabel}`}
+              {s.daemonConnected
+                ? `${s.isDesktop ? 'Desktop' : 'Online'} · ${profileLabel}`
+                : `Local preview · ${profileLabel}`}
             </div>
           </div>
         )}

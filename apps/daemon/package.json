@@ -5,6 +5,9 @@
   "description": "Aidly AI Local Harness Daemon — bridges the frontend to personal-ai-engineering-workbench, MCP servers, and local/cloud LLM providers",
   "type": "module",
   "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
   "scripts": {
     "dev": "npm run build && node --watch dist/index.js",
     "build": "tsc",

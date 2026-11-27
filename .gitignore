@@ -67,3 +67,4 @@ apps/*/node_modules/
 .env.local
 .env.*.local
 *.tsbuildinfo
+apps/desktop/release/

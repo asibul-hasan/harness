@@ -16,13 +16,16 @@ import {
   type Route,
   type Task,
 } from './data'
+import { INSTRUCTION_LAYERS, type InstructionLayer } from './memory'
 import {
   api,
+  desktop,
   mapRawProjectToUi,
   type LiveApproval,
   type LiveMcpServer,
   type LiveProject,
   type LiveProvider,
+  type LiveRepo,
   type LiveSession,
   type StreamEvent,
 } from './lib/api'
@@ -108,7 +111,8 @@ function useStoreValue() {
     lifetime: 18_420_000,
   })
 
-  // Live Daemon State
+  // Live Daemon & Desktop State
+  const isDesktop = desktop.isDesktop()
   const [daemonConnected, setDaemonConnected] = useState(false)
   const [daemonError, setDaemonError] = useState<string | null>(null)
   const [liveProjects, setLiveProjects] = useState<LiveProject[]>([])
@@ -119,6 +123,8 @@ function useStoreValue() {
   const [activeSession, setActiveSessionState] = useState<LiveSession | null>(null)
   const [projectFiles, setProjectFiles] = useState<string[]>([])
   const [gitChanges, setGitChanges] = useState<Array<{ path: string; kind: 'Created' | 'Modified' }>>([])
+  const [liveRepos, setLiveRepos] = useState<LiveRepo[]>([])
+  const [liveInstructions, setLiveInstructions] = useState<InstructionLayer[]>(INSTRUCTION_LAYERS)
 
   const chatStreamApprovalRef = useRef<
     ((planId: string, decision: Decision) => Promise<void>) | null
@@ -180,6 +186,8 @@ function useStoreValue() {
       setAudit(boot.audit)
       setProjectFiles(boot.projectFiles)
       setGitChanges(boot.gitChanges)
+      if (boot.repos) setLiveRepos(boot.repos)
+      if (boot.instructions) setLiveInstructions(boot.instructions)
     } catch (err: any) {
       setDaemonConnected(false)
       setDaemonError(err?.message || 'Aidly AI daemon unreachable')
@@ -215,6 +223,8 @@ function useStoreValue() {
         if (res.audit) setAudit(res.audit)
         if (res.projectFiles) setProjectFiles(res.projectFiles)
         if (res.gitChanges) setGitChanges(res.gitChanges)
+        if (res.repos) setLiveRepos(res.repos)
+        if (res.instructions) setLiveInstructions(res.instructions)
       } catch (err: any) {
         toast(`Failed switching project: ${err?.message || err}`, 'danger')
       }
@@ -222,22 +232,81 @@ function useStoreValue() {
     [applyApprovalsFromServer, daemonConnected, setProjectId, syncFromSession, toast]
   )
 
-  const verifyActiveProject = useCallback(async () => {
-    if (!daemonConnected) return
-    try {
-      const res = await api.verifyProject(project.id)
-      const mapped = mapRawProjectToUi(res.project)
-      setLiveProjects((prev) => prev.map((p) => (p.id === mapped.id ? mapped : p)))
+  const verifyActiveProject = useCallback(
+    async (targetId?: string) => {
+      if (!daemonConnected) return
+      try {
+        const res = await api.verifyProject(targetId || project.id)
+        setLiveProjects(res.projects.map(mapRawProjectToUi))
+        setLiveRepos(res.repos)
+        toast(
+          res.project.verification.passed
+            ? `8-point verification passed for ${res.project.name}`
+            : `Verification failed (${res.project.verification.failCount} issue(s))`,
+          res.project.verification.passed ? 'success' : 'danger'
+        )
+      } catch (err: any) {
+        toast(err?.message || 'Verification failed', 'danger')
+      }
+    },
+    [daemonConnected, project.id, toast]
+  )
+
+  const registerWorkbenchProject = useCallback(
+    async (dirPath: string) => {
+      const res = await api.registerProject(dirPath)
+      setLiveProjects(res.projects.map(mapRawProjectToUi))
+      setLiveRepos(res.repos)
+      await switchProject(res.project.id)
+      toast(`Registered project ${res.project.name}`, 'success')
+      return mapRawProjectToUi(res.project)
+    },
+    [switchProject, toast]
+  )
+
+  const createWorkbenchProject = useCallback(
+    async (payload: {
+      profile: 'office' | 'personal'
+      name: string
+      dir?: string
+      expectedEmail?: string
+      remoteOrigin?: string
+      description?: string
+    }) => {
+      const res = await api.createProject(payload)
+      setLiveProjects(res.projects.map(mapRawProjectToUi))
+      setLiveRepos(res.repos)
+      await switchProject(res.project.id)
+      toast(`Created isolated project ${res.project.name}`, 'success')
+      return mapRawProjectToUi(res.project)
+    },
+    [switchProject, toast]
+  )
+
+  const fixWorkbenchIdentity = useCallback(
+    async (targetId: string) => {
+      const res = await api.fixProjectIdentity(targetId)
+      setLiveProjects(res.projects.map(mapRawProjectToUi))
+      setLiveRepos(res.repos)
       toast(
-        mapped.verification.passed
-          ? `8-point verification passed for ${mapped.name}`
-          : `Verification failed (${mapped.verification.failCount} issue(s))`,
-        mapped.verification.passed ? 'success' : 'danger'
+        res.project.verification.passed
+          ? `Git identity fixed and verified for ${res.project.name}`
+          : `Updated Git identity for ${res.project.name} (${res.project.verification.failCount} remaining issue)`,
+        res.project.verification.passed ? 'success' : 'neutral'
       )
-    } catch (err: any) {
-      toast(err?.message || 'Verification failed', 'danger')
-    }
-  }, [daemonConnected, project.id, toast])
+      return mapRawProjectToUi(res.project)
+    },
+    [toast]
+  )
+
+  const saveWorkbenchInstruction = useCallback(
+    async (layerId: InstructionLayer['id'], body: string) => {
+      const res = await api.saveInstruction(layerId, body)
+      setLiveInstructions(res.instructions)
+      return res.instructions
+    },
+    []
+  )
 
   const createNewChat = useCallback(async () => {
     setRoute('chat')
@@ -363,6 +432,7 @@ function useStoreValue() {
     (ev: StreamEvent) => {
       if (ev.type === 'approval_required') {
         setApprovals((prev) => [ev.approval, ...prev.filter((x) => x.id !== ev.approval.id)])
+        desktop.notify('Approval required · Aidly AI', ev.approval.action)
       } else if (ev.type === 'done') {
         syncFromSession(ev.session)
         setLiveSessions((prev) => {
@@ -406,6 +476,7 @@ function useStoreValue() {
     setModelId,
     project,
     projects: projectsList,
+    liveProjects,
     activeLiveProject,
     setProjectId: switchProject,
     agentMode,
@@ -445,11 +516,14 @@ function useStoreValue() {
     childCost,
     childModel: CHILD,
     ctxPct,
+    isDesktop,
     daemonConnected,
     daemonError,
     liveProviders,
     liveMcpServers,
     liveSessions,
+    liveRepos,
+    liveInstructions,
     sessionsForUi,
     activeSession,
     setActiveSession: syncFromSession,
@@ -457,6 +531,10 @@ function useStoreValue() {
     gitChanges,
     refreshWorkbench,
     verifyActiveProject,
+    registerWorkbenchProject,
+    createWorkbenchProject,
+    fixWorkbenchIdentity,
+    saveWorkbenchInstruction,
     createNewChat,
     selectChat,
     registerStreamApprovalHandler,

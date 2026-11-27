@@ -1,0 +1,85 @@
+{
+  "name": "@aidly-ai/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aidly AI Desktop Harness — Native Windows & Ubuntu 26.04 LTS Electron application",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "npm run build && electron .",
+    "start:linux": "npm run build && electron . --no-sandbox",
+    "pack:win": "npm run build && electron-builder --win",
+    "pack:linux": "npm run build && electron-builder --linux"
+  },
+  "dependencies": {
+    "@aidly-ai/daemon": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.7.2"
+  },
+  "build": {
+    "appId": "com.aidlyai.workbench",
+    "productName": "Aidly AI",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web"
+      },
+      {
+        "from": "../../mcp/dist",
+        "to": "workbench/mcp/dist"
+      },
+      {
+        "from": "../../mcp/package.json",
+        "to": "workbench/mcp/package.json"
+      },
+      {
+        "from": "../../core",
+        "to": "workbench/core"
+      },
+      {
+        "from": "../../profiles",
+        "to": "workbench/profiles"
+      },
+      {
+        "from": "../../templates",
+        "to": "workbench/templates"
+      },
+      {
+        "from": "../../scripts",
+        "to": "workbench/scripts"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "icon": "assets/icon.png",
+      "executableArgs": [
+        "--no-sandbox"
+      ]
+    }
+  }
+}

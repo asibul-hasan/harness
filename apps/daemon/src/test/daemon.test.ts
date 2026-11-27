@@ -270,4 +270,86 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(resumeSse).toContain('Created hello.txt cleanly.')
     expect(fs.readFileSync(path.join(projDir, 'hello.txt'), 'utf-8')).toBe('hello from aidly ai')
   }, 20000)
+
+  it('enforces X-Aidly-Token auth and Phase 2 project scaffold, identity fix, repos, and instructions', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-p2-data-'))
+    const workspaceBase = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-p2-proj-'))
+    const newProjDir = path.join(workspaceBase, 'demo-personal-app')
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(workspaceBase, { recursive: true, force: true }))
+
+    const token = 'secret-desktop-token-123'
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      authToken: token,
+      ollamaBaseUrl: 'http://127.0.0.1:9',
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    // 1. Unauthenticated /api/* requests must fail with 401
+    const unauth = await fetch(`${baseUrl}/api/health`)
+    expect(unauth.status).toBe(401)
+
+    const headers = { 'Content-Type': 'application/json', 'X-Aidly-Token': token }
+    const authed = await fetch(`${baseUrl}/api/health`, { headers })
+    expect(authed.status).toBe(200)
+
+    // 2. Scaffold isolated project
+    const createRes = await fetch(`${baseUrl}/api/workbench/projects/create`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        profile: 'personal',
+        name: 'demo-personal-app',
+        dir: newProjDir,
+        expectedEmail: 'asibulhasan23@gmail.com',
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const created = (await createRes.json()) as any
+    expect(created.project.id).toBe('demo-personal-app')
+    expect(created.project.verification.passed).toBe(true)
+
+    // 3. Break Git email -> verify fails -> fix-identity restores 8-point pass
+    execFileSync('git', ['config', 'user.email', 'wrong@office.local'], { cwd: newProjDir, stdio: 'ignore' })
+    const brokenRes = await fetch(`${baseUrl}/api/workbench/verify`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectId: 'demo-personal-app' }),
+    })
+    const broken = (await brokenRes.json()) as any
+    expect(broken.project.verification.passed).toBe(false)
+
+    const fixRes = await fetch(`${baseUrl}/api/workbench/projects/demo-personal-app/fix-identity`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    })
+    const fixed = (await fixRes.json()) as any
+    expect(fixed.project.verification.passed).toBe(true)
+
+    // 4. Switch active project, check repos, and update AGENTS.md via instructions endpoint
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectId: 'demo-personal-app' }),
+    })
+
+    const reposRes = await fetch(`${baseUrl}/api/workbench/repos`, { headers })
+    const reposData = (await reposRes.json()) as any
+    expect(reposData.repos.some((r: any) => r.projectId === 'demo-personal-app')).toBe(true)
+
+    const putRes = await fetch(`${baseUrl}/api/workbench/instructions`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ layerId: 'project', body: '# Demo Rules\n- Always run tests.\n' }),
+    })
+    expect(putRes.status).toBe(200)
+    expect(fs.readFileSync(path.join(newProjDir, 'AGENTS.md'), 'utf-8')).toContain('Always run tests.')
+  }, 15000)
 })

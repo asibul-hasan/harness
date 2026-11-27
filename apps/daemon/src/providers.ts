@@ -83,6 +83,9 @@ export class ProviderRegistry {
   }
 
   private readSavedKeys(): Partial<Record<ProviderId, string>> {
+    if (this.config.secretStore) {
+      return this.config.secretStore.loadKeys()
+    }
     if (!fs.existsSync(this.keysFile)) return {}
     try {
       return JSON.parse(fs.readFileSync(this.keysFile, 'utf-8')) as Partial<Record<ProviderId, string>>
@@ -99,12 +102,16 @@ export class ProviderRegistry {
     } else {
       keys[providerId] = trimmed
     }
-    fs.writeFileSync(this.keysFile, JSON.stringify(keys, null, 2), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    })
-    if (process.platform !== 'win32') {
-      fs.chmodSync(this.keysFile, 0o600)
+    if (this.config.secretStore) {
+      this.config.secretStore.saveKeys(keys)
+    } else {
+      fs.writeFileSync(this.keysFile, JSON.stringify(keys, null, 2), {
+        encoding: 'utf-8',
+        mode: 0o600,
+      })
+      if (process.platform !== 'win32') {
+        fs.chmodSync(this.keysFile, 0o600)
+      }
     }
     return { keyHint: trimmed ? trimmed.slice(-4) : null }
   }

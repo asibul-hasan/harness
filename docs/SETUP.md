@@ -73,9 +73,9 @@ Once all 8 checks pass, launch your AI agent with confidence!
 
 ---
 
-## Step 6: Launch Aidly AI Harness UI (Windows & Ubuntu 26.04 LTS)
+## Step 6: Launch Aidly AI Desktop App (Windows & Ubuntu 26.04 LTS)
 
-Aidly AI bundles the local harness daemon (`apps/daemon`) and React frontend (`apps/web`) directly in this portable repository.
+Aidly AI ships as a native desktop application (`apps/desktop` Electron shell + embedded `apps/daemon` + React UI `apps/web`) inside this portable repository, with native OS folder pickers, system tray, and OS keychain (`safeStorage`) integration.
 
 ### Ubuntu 26.04 LTS / Linux Setup
 ```bash
@@ -85,21 +85,28 @@ node -v
 # Install dependencies once from repository root
 npm install
 
-# Start both Aidly AI Daemon (:4310) and Vite UI (:5173)
-./scripts/start-harness.sh dev
+# Launch the native Aidly AI Desktop Application
+./scripts/start-desktop.sh
 # Or via the unified CLI:
-./scripts/workbench ui dev
+./scripts/workbench desktop
 ```
 
-For production single-process serving (daemon serves built static assets on `http://127.0.0.1:4310`):
+For packaging Ubuntu `.deb` / `.AppImage` installers:
 ```bash
-./scripts/start-harness.sh prod
+npm run pack:linux
 ```
 
 ### Windows Setup (PowerShell)
 ```powershell
 npm install
-npm run dev
+npm run desktop
 ```
+
+For packaging Windows `.exe` installer / portable build:
+```powershell
+npm run pack:win
+```
+
+*(Optional headless/browser dev mode remains available via `./scripts/start-harness.sh` or `npm run dev`.)*
 
 > **Local LLM Note:** If Ollama is running on `http://127.0.0.1:11434`, Aidly AI automatically discovers installed Ollama models. Optional cloud API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) can be placed in a gitignored `.env` file or added in **Settings → AI providers**.

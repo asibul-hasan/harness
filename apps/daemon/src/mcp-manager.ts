@@ -110,6 +110,7 @@ export class McpManager {
       cwd: projectRoot,
       env: {
         ...getDefaultEnvironment(),
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
         WORKBENCH_ACTIVE_PROJECT_DIR: projectRoot,
       },
       stderr: 'pipe',

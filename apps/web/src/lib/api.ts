@@ -1,7 +1,22 @@
 import type { Approval, AuditEntry, Model, Project, Risk, Status } from '../data'
-import type { ContextPart } from '../memory'
+import type { ContextPart, InstructionLayer } from '../memory'
 import type { ExecState, Msg, ToolCall } from '../screens/chat/types'
 import type { AgentMode, Decision, PermMode } from '../store'
+
+export interface AidlyDesktopBridge {
+  isDesktop: boolean
+  platform: string
+  getDaemonConfig: () => Promise<{ baseUrl: string; authToken: string }>
+  pickDirectory: (defaultPath?: string) => Promise<string | null>
+  notify: (title: string, body: string) => Promise<void>
+  openExternal: (url: string) => Promise<void>
+}
+
+declare global {
+  interface Window {
+    aidlyDesktop?: AidlyDesktopBridge
+  }
+}
 
 export interface VerificationCheck {
   index: number
@@ -32,7 +47,28 @@ export interface LiveProject extends Project {
   rootPath: string
   expectedEmail: string
   dirtyCount: number
+  memEntries: number
   verification: VerificationReport
+}
+
+export interface LiveRepo {
+  projectId: string
+  projectName: string
+  projectColor: string
+  name: string
+  path: string
+  displayRoot: string
+  branch: string
+  ahead: number
+  behind: number
+  dirtyCount: number
+  remote: string
+  lang: string
+  lastActivity: string
+  expectedEmail: string
+  activeEmail: string
+  identityMatch: boolean
+  remoteValid: boolean
 }
 
 export interface LiveProvider {
@@ -98,23 +134,26 @@ export interface LiveSession {
   files: Array<{ p: string; kind: 'Attached' | 'Created' | 'Modified' | 'Referenced'; add: number; del: number }>
 }
 
+export interface RawProject {
+  id: string
+  name: string
+  desc: string
+  profile: 'office' | 'personal'
+  rootPath: string
+  displayRoot: string
+  remote: string
+  branch: string
+  identity: string
+  expectedEmail: string
+  color: string
+  dirtyCount: number
+  memEntries?: number
+  verification: VerificationReport
+}
+
 export interface WorkbenchBootstrap {
-  projects: Array<{
-    id: string
-    name: string
-    desc: string
-    profile: 'office' | 'personal'
-    rootPath: string
-    displayRoot: string
-    remote: string
-    branch: string
-    identity: string
-    expectedEmail: string
-    color: string
-    dirtyCount: number
-    verification: VerificationReport
-  }>
-  activeProject: WorkbenchBootstrap['projects'][number]
+  projects: RawProject[]
+  activeProject: RawProject
   providers: LiveProvider[]
   models: Array<Model & { providerId: string; modelName: string; caps: string[]; local?: boolean }>
   mcpServers: LiveMcpServer[]
@@ -124,6 +163,8 @@ export interface WorkbenchBootstrap {
   audit: AuditEntry[]
   projectFiles: string[]
   gitChanges: Array<{ path: string; kind: 'Created' | 'Modified' }>
+  repos: LiveRepo[]
+  instructions: InstructionLayer[]
 }
 
 export type StreamEvent =
@@ -135,10 +176,26 @@ export type StreamEvent =
   | { type: 'error'; message: string }
   | { type: 'done'; session: LiveSession }
 
-async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+let cachedDaemonCfg: { baseUrl: string; authToken: string } | null = null
+
+async function resolveEndpoint(path: string): Promise<{ url: string; headers: Record<string, string> }> {
+  if (typeof window !== 'undefined' && window.aidlyDesktop) {
+    if (!cachedDaemonCfg) {
+      cachedDaemonCfg = await window.aidlyDesktop.getDaemonConfig()
+    }
+    return {
+      url: `${cachedDaemonCfg.baseUrl}${path}`,
+      headers: cachedDaemonCfg.authToken ? { 'X-Aidly-Token': cachedDaemonCfg.authToken } : {},
+    }
+  }
+  return { url: path, headers: {} }
+}
+
+async function jsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const { url, headers } = await resolveEndpoint(path)
   const res = await fetch(url, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...headers, ...(init?.headers || {}) },
   })
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string }
@@ -148,13 +205,14 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export async function consumeSse(
-  url: string,
+  path: string,
   body: unknown,
   onEvent: (ev: StreamEvent) => void
 ): Promise<void> {
+  const { url, headers } = await resolveEndpoint(path)
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
   if (!res.ok || !res.body) {
@@ -187,6 +245,22 @@ export async function consumeSse(
   }
 }
 
+export const desktop = {
+  isDesktop: () => typeof window !== 'undefined' && Boolean(window.aidlyDesktop?.isDesktop),
+  platform: () => (typeof window !== 'undefined' && window.aidlyDesktop?.platform) || 'web',
+  pickDirectory: async (defaultPath?: string): Promise<string | null> => {
+    if (typeof window !== 'undefined' && window.aidlyDesktop?.pickDirectory) {
+      return window.aidlyDesktop.pickDirectory(defaultPath)
+    }
+    return null
+  },
+  notify: (title: string, body: string) => {
+    if (typeof window !== 'undefined' && window.aidlyDesktop?.notify) {
+      void window.aidlyDesktop.notify(title, body)
+    }
+  },
+}
+
 export const api = {
   getBootstrap: () => jsonFetch<WorkbenchBootstrap>('/api/workbench/state'),
   switchProject: (projectId: string) =>
@@ -195,14 +269,43 @@ export const api = {
       body: JSON.stringify({ projectId }),
     }),
   verifyProject: (projectId?: string) =>
-    jsonFetch<{ project: WorkbenchBootstrap['activeProject'] }>('/api/workbench/verify', {
+    jsonFetch<{ project: RawProject; projects: RawProject[]; repos: LiveRepo[] }>('/api/workbench/verify', {
       method: 'POST',
       body: JSON.stringify({ projectId }),
     }),
   registerProject: (path: string) =>
-    jsonFetch<{ project: WorkbenchBootstrap['activeProject']; projects: WorkbenchBootstrap['projects'] }>(
+    jsonFetch<{ project: RawProject; projects: RawProject[]; repos: LiveRepo[] }>(
       '/api/workbench/projects/register',
       { method: 'POST', body: JSON.stringify({ path }) }
+    ),
+  createProject: (payload: {
+    profile: 'office' | 'personal'
+    name: string
+    dir?: string
+    expectedEmail?: string
+    remoteOrigin?: string
+    description?: string
+  }) =>
+    jsonFetch<{ project: RawProject; projects: RawProject[]; repos: LiveRepo[] }>(
+      '/api/workbench/projects/create',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  fixProjectIdentity: (projectId: string) =>
+    jsonFetch<{ project: RawProject; projects: RawProject[]; repos: LiveRepo[] }>(
+      `/api/workbench/projects/${encodeURIComponent(projectId)}/fix-identity`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  getRepos: () => jsonFetch<{ repos: LiveRepo[] }>('/api/workbench/repos'),
+  getInstructions: () =>
+    jsonFetch<{ projectId: string; instructions: InstructionLayer[] }>('/api/workbench/instructions'),
+  saveInstruction: (layerId: InstructionLayer['id'], body: string) =>
+    jsonFetch<{ projectId: string; instructions: InstructionLayer[] }>('/api/workbench/instructions', {
+      method: 'PUT',
+      body: JSON.stringify({ layerId, body }),
+    }),
+  listDirs: (dirPath?: string) =>
+    jsonFetch<{ current: string; parent: string | null; entries: Array<{ name: string; path: string; hasProject: boolean }> }>(
+      `/api/workbench/fs/dirs${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`
     ),
   createChat: (modelId?: string, title?: string) =>
     jsonFetch<{ session: LiveSession; sessions: LiveSession[] }>('/api/chats', {
@@ -247,7 +350,7 @@ export const api = {
     ),
 }
 
-export function mapRawProjectToUi(p: WorkbenchBootstrap['projects'][number]): LiveProject {
+export function mapRawProjectToUi(p: RawProject): LiveProject {
   const health: Status = p.verification.passed ? 'completed' : 'failed'
   return {
     id: p.id,
@@ -264,6 +367,7 @@ export function mapRawProjectToUi(p: WorkbenchBootstrap['projects'][number]): Li
     last: 'Active',
     profile: p.profile,
     dirtyCount: p.dirtyCount,
+    memEntries: p.memEntries ?? 0,
     verification: p.verification,
   }
 }

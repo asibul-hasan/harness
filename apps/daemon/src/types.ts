@@ -53,8 +53,42 @@ export interface ProjectSummary {
   expectedEmail: string
   color: string
   dirtyCount: number
+  memEntries: number
   verification: VerificationReport
   manifest: ProjectManifest
+}
+
+export interface SecretStoreAdapter {
+  loadKeys: () => Partial<Record<ProviderId, string>>
+  saveKeys: (keys: Partial<Record<ProviderId, string>>) => void
+}
+
+export interface RepoSummary {
+  projectId: string
+  projectName: string
+  projectColor: string
+  name: string
+  path: string
+  displayRoot: string
+  branch: string
+  ahead: number
+  behind: number
+  dirtyCount: number
+  remote: string
+  lang: string
+  lastActivity: string
+  expectedEmail: string
+  activeEmail: string
+  identityMatch: boolean
+  remoteValid: boolean
+}
+
+export interface InstructionLayerItem {
+  id: 'global' | 'project' | 'path' | 'session'
+  name: string
+  file: string
+  scope: string
+  body: string
 }
 
 export interface ToolCallRecord {

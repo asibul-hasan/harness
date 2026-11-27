@@ -41,6 +41,10 @@ case "$cmd" in
         shift || true
         "${WORKBENCH_ROOT}/start-harness.sh" "${1:-dev}"
         ;;
+    desktop)
+        shift || true
+        "${WORKBENCH_ROOT}/start-desktop.sh" "${1:-prod}"
+        ;;
     help|-h|--help)
         echo "Personal AI Engineering Workbench CLI"
         echo ""
@@ -50,7 +54,8 @@ case "$cmd" in
         echo "  workbench create ...        Scaffold a new project mind (--profile <office|personal> --name <slug>)"
         echo "  workbench init              Initialize machine Git conditional includes and folders"
         echo "  workbench setup-agent       Install/update Antigravity plugin, rules, hooks, and MCP"
-        echo "  workbench ui [dev|prod]     Start Aidly AI Harness UI + Local Daemon"
+        echo "  workbench desktop [dev|prod] Launch Aidly AI native desktop app (Windows & Ubuntu 26 LTS)"
+        echo "  workbench ui [dev|prod]     Start Aidly AI headless daemon + web UI"
         ;;
     *)
         echo "Unknown command: $cmd"

@@ -7,8 +7,10 @@ import { loadDaemonConfig, type DaemonConfig } from './config.js'
 import { McpManager } from './mcp-manager.js'
 import { ProviderRegistry } from './providers.js'
 import { SessionStore } from './session-store.js'
-import type { AgentMode, Decision, PermMode, ProviderId } from './types.js'
+import type { AgentMode, Decision, PermMode, ProviderId, SecretStoreAdapter } from './types.js'
 import { WorkbenchBridge } from './workbench-bridge.js'
+
+export type { DaemonConfig, ProviderId, SecretStoreAdapter }
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -60,8 +62,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
     const origin = req.headers.origin
     if (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin)
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Aidly-Token')
     }
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
@@ -71,6 +73,14 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
 
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`)
     const pathname = url.pathname
+
+    if (config.authToken && pathname.startsWith('/api/')) {
+      const provided = req.headers['x-aidly-token']
+      if (provided !== config.authToken) {
+        sendJson(res, 401, { error: 'Unauthorized: missing or invalid X-Aidly-Token' })
+        return
+      }
+    }
 
     try {
       // Health
@@ -95,6 +105,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         const audit = sessions.listAudit(activeProject)
         const projectFiles = bridge.listProjectFiles(activeProject, 60)
         const gitChanges = bridge.getGitChanges(activeProject)
+        const repos = bridge.listRepositories()
+        const instructions = bridge.getInstructionLayers(activeProject)
 
         sendJson(res, 200, {
           projects,
@@ -108,6 +120,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           audit,
           projectFiles,
           gitChanges,
+          repos,
+          instructions,
         })
         return
       }
@@ -131,6 +145,8 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           audit: sessions.listAudit(activeProject),
           projectFiles: bridge.listProjectFiles(activeProject, 60),
           gitChanges: bridge.getGitChanges(activeProject),
+          repos: bridge.listRepositories(),
+          instructions: bridge.getInstructionLayers(activeProject),
         })
         return
       }
@@ -147,7 +163,11 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           return
         }
         const updated = bridge.summarizeProject(target.rootPath)
-        sendJson(res, 200, { project: updated })
+        sendJson(res, 200, {
+          project: updated,
+          projects: bridge.listProjects(),
+          repos: bridge.listRepositories(),
+        })
         return
       }
 
@@ -155,7 +175,78 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
       if (req.method === 'POST' && pathname === '/api/workbench/projects/register') {
         const body = await readJsonBody(req)
         const project = bridge.registerProject(String(body.path || ''))
-        sendJson(res, 200, { project, projects: bridge.listProjects() })
+        sendJson(res, 200, {
+          project,
+          projects: bridge.listProjects(),
+          repos: bridge.listRepositories(),
+        })
+        return
+      }
+
+      // Create / scaffold a new isolated project mind
+      if (req.method === 'POST' && pathname === '/api/workbench/projects/create') {
+        const body = await readJsonBody(req)
+        const project = bridge.createProject({
+          profile: body.profile === 'office' ? 'office' : 'personal',
+          name: String(body.name || ''),
+          dir: body.dir ? String(body.dir) : undefined,
+          expectedEmail: body.expectedEmail ? String(body.expectedEmail) : undefined,
+          remoteOrigin: body.remoteOrigin ? String(body.remoteOrigin) : undefined,
+          description: body.description ? String(body.description) : undefined,
+        })
+        sendJson(res, 201, {
+          project,
+          projects: bridge.listProjects(),
+          repos: bridge.listRepositories(),
+        })
+        return
+      }
+
+      // Fix Git identity mismatch inside a registered repository
+      const fixIdMatch = pathname.match(/^\/api\/workbench\/projects\/([^/]+)\/fix-identity$/)
+      if (req.method === 'POST' && fixIdMatch) {
+        const project = bridge.fixProjectIdentity(decodeURIComponent(fixIdMatch[1]))
+        sendJson(res, 200, {
+          project,
+          projects: bridge.listProjects(),
+          repos: bridge.listRepositories(),
+        })
+        return
+      }
+
+      // Repositories summary
+      if (req.method === 'GET' && pathname === '/api/workbench/repos') {
+        sendJson(res, 200, { repos: bridge.listRepositories() })
+        return
+      }
+
+      // Layered Instructions & Rules
+      if (req.method === 'GET' && pathname === '/api/workbench/instructions') {
+        const activeProject = bridge.getActiveProject()
+        sendJson(res, 200, {
+          projectId: activeProject.id,
+          instructions: bridge.getInstructionLayers(activeProject),
+        })
+        return
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/workbench/instructions') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const layerId = body.layerId as 'global' | 'project' | 'path' | 'session'
+        if (!['global', 'project', 'path', 'session'].includes(layerId)) {
+          sendJson(res, 400, { error: 'Invalid instruction layerId' })
+          return
+        }
+        const instructions = bridge.saveInstructionLayer(activeProject, layerId, String(body.body ?? ''))
+        sendJson(res, 200, { projectId: activeProject.id, instructions })
+        return
+      }
+
+      // Safe directory browser (used as headless fallback when not inside Electron dialog)
+      if (req.method === 'GET' && pathname === '/api/workbench/fs/dirs') {
+        const dirParam = url.searchParams.get('path') || undefined
+        sendJson(res, 200, bridge.listDirectories(dirParam))
         return
       }
 
