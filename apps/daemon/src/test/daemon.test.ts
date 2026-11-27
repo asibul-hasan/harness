@@ -352,4 +352,118 @@ describe('Aidly AI Daemon & Workbench Bridge', () => {
     expect(putRes.status).toBe(200)
     expect(fs.readFileSync(path.join(newProjDir, 'AGENTS.md'), 'utf-8')).toContain('Always run tests.')
   }, 15000)
+
+  it('supports Phase 3 FTS5 project memory, pending proposal promotion, pin/delete, and session compaction', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-p3-data-'))
+    const memDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidly-p3-mem-'))
+    const projDir = makeTempProject({
+      id: 'mem-proj',
+      profile: 'personal',
+      email: 'asibulhasan23@gmail.com',
+      remote: 'git@github-personal:asibul/mem-proj.git',
+    })
+    process.env.WORKBENCH_MEMORY_DIR = memDir
+    cleanups.push(() => {
+      delete process.env.WORKBENCH_MEMORY_DIR
+      fs.rmSync(dataDir, { recursive: true, force: true })
+      fs.rmSync(memDir, { recursive: true, force: true })
+      fs.rmSync(projDir, { recursive: true, force: true })
+    })
+
+    const rt = createDaemonServer({
+      workbenchRoot: WORKBENCH_ROOT,
+      dataDir,
+      port: 0,
+      ollamaBaseUrl: 'http://127.0.0.1:9',
+    })
+    await new Promise<void>((resolve) => rt.server.listen(0, '127.0.0.1', resolve))
+    const port = (rt.server.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+    cleanups.push(() => rt.close())
+
+    await fetch(`${baseUrl}/api/workbench/projects/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: projDir }),
+    })
+    await fetch(`${baseUrl}/api/workbench/active`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'mem-proj' }),
+    })
+
+    // 1. Save atomic memory + FTS5 search + pin + delete
+    const addRes = await fetch(`${baseUrl}/api/workbench/memory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'decision',
+        information: 'Use PostgreSQL advisory locks for nightly expiry sweeps.',
+        source: 'Phase 3 test',
+      }),
+    })
+    expect(addRes.status).toBe(201)
+    const addedData = (await addRes.json()) as any
+    expect(addedData.memory.entries).toHaveLength(1)
+    const entryId = addedData.memory.entries[0].id
+
+    const searchRes = await fetch(`${baseUrl}/api/workbench/memory?q=advisory`)
+    const searchData = (await searchRes.json()) as any
+    expect(searchData.entries).toHaveLength(1)
+
+    const pinRes = await fetch(`${baseUrl}/api/workbench/memory/${entryId}/pin`, { method: 'POST' })
+    const pinData = (await pinRes.json()) as any
+    expect(pinData.pinned).toBe(true)
+
+    // 2. Pending proposal queue + promotion
+    const propRes = await fetch(`${baseUrl}/api/workbench/memory/propose`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'zero-db-defaults',
+        category: 'coding',
+        title: 'Zero DB Defaults',
+        information: 'Never use DEFAULT values on table columns.',
+        source: 'AGENTS.md',
+      }),
+    })
+    expect(propRes.status).toBe(201)
+    expect(((await propRes.json()) as any).memory.pendingProposals).toHaveLength(1)
+
+    const promRes = await fetch(`${baseUrl}/api/workbench/memory/promote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ['zero-db-defaults'] }),
+    })
+    const promData = (await promRes.json()) as any
+    expect(promData.promoted).toContain('zero-db-defaults')
+    expect(promData.memory.pendingProposals).toHaveLength(0)
+
+    const delRes = await fetch(`${baseUrl}/api/workbench/memory/${entryId}`, { method: 'DELETE' })
+    expect(delRes.status).toBe(200)
+
+    // 3. Session compaction builds L3->L1->msg summary tree
+    const chatRes = await fetch(`${baseUrl}/api/chats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Compaction test' }),
+    })
+    const { session } = (await chatRes.json()) as any
+    const projSummary = rt.bridge.getActiveProject()
+    session.messages = [
+      { id: 'u1', kind: 'user', text: 'First prompt about ledger', createdAt: new Date().toISOString() },
+      { id: 'a1', kind: 'assistant', model: 'GPT-5', text: 'First answer', createdAt: new Date().toISOString() },
+      { id: 'u2', kind: 'user', text: 'Second prompt about tests', createdAt: new Date().toISOString() },
+      { id: 'a2', kind: 'assistant', model: 'GPT-5', text: 'Second answer', createdAt: new Date().toISOString() },
+      { id: 'u3', kind: 'user', text: 'Latest prompt', createdAt: new Date().toISOString() },
+      { id: 'a3', kind: 'assistant', model: 'GPT-5', text: 'Latest answer', createdAt: new Date().toISOString() },
+    ]
+    rt.sessions.saveSession(projSummary, session)
+
+    const compRes = await fetch(`${baseUrl}/api/chats/${session.id}/compact`, { method: 'POST' })
+    const compData = (await compRes.json()) as any
+    expect(compData.session.summaryTree).toHaveLength(1)
+    expect(compData.session.compactions).toHaveLength(1)
+    expect(compData.session.messages[0].kind).toBe('compaction')
+  }, 35000)
 })

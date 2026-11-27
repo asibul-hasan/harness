@@ -12,7 +12,15 @@ import {
   type ActiveProjectContext,
 } from '@workbench/agent-workspace-mcp/core'
 import type { DaemonConfig } from './config.js'
-import type { InstructionLayerItem, ProjectSummary, RepoSummary } from './types.js'
+import type {
+  GlobalMemoryFile,
+  InstructionLayerItem,
+  KnowledgeDocItem,
+  PendingProposalItem,
+  ProjectSummary,
+  RepoSummary,
+  UiMemoryEntry,
+} from './types.js'
 
 const PROFILE_COLORS: Record<'office' | 'personal', string[]> = {
   office: ['#F59E0B', '#D97706', '#EA580C'],
@@ -674,5 +682,210 @@ export class WorkbenchBridge {
     }
     entries.sort((a, b) => Number(b.hasProject) - Number(a.hasProject) || a.name.localeCompare(b.name))
     return { current: start, parent, entries: entries.slice(0, 120) }
+  }
+
+  private readPinnedMemoryIds(privateDir: string): Set<string> {
+    const p = path.join(privateDir, 'pinned.json')
+    if (!fs.existsSync(p)) return new Set()
+    try {
+      const arr = JSON.parse(fs.readFileSync(p, 'utf-8')) as unknown
+      return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [])
+    } catch {
+      return new Set()
+    }
+  }
+
+  private writePinnedMemoryIds(privateDir: string, ids: Set<string>): void {
+    fs.mkdirSync(privateDir, { recursive: true })
+    fs.writeFileSync(path.join(privateDir, 'pinned.json'), JSON.stringify([...ids], null, 2), 'utf-8')
+  }
+
+  private mapCategoryToKind(cat: string): UiMemoryEntry['kind'] {
+    if (cat === 'decision') return 'decision'
+    if (cat === 'coding') return 'preference'
+    if (cat === 'business_rule' || cat === 'server') return 'constraint'
+    return 'fact'
+  }
+
+  public queryProjectMemory(
+    project: ProjectSummary,
+    query = '',
+    category?: string
+  ): {
+    namespace: string
+    privateDir: string
+    entries: UiMemoryEntry[]
+    pendingProposals: PendingProposalItem[]
+    indexMd: string
+  } {
+    const memSvc = this.getMemoryService(project.rootPath)
+    const privateDir = memSvc.getPrivateMemoryDir()
+    const pinnedSet = this.readPinnedMemoryIds(privateDir)
+    const results = memSvc.searchMemory(query, category || undefined, 50)
+    const entries: UiMemoryEntry[] = results.map((r) => {
+      let body = r.summary
+      try {
+        body = memSvc.readMemory(r.id).information
+      } catch {
+        // Keep summary if full file cannot be read
+      }
+      return {
+        id: r.id,
+        title: r.title,
+        summary: r.summary,
+        text: body,
+        category: r.category,
+        project: project.id,
+        source: r.source,
+        kind: this.mapCategoryToKind(r.category),
+        confidence: r.confidence,
+        pinned: pinnedSet.has(r.id),
+        uses: 0,
+        added: r.verified_date,
+      }
+    })
+    entries.sort((a, b) => Number(b.pinned) - Number(a.pinned))
+
+    return {
+      namespace: `mem://${project.profile}/${project.id}`,
+      privateDir: toDisplayPath(privateDir),
+      entries,
+      pendingProposals: memSvc.listPendingMemories(),
+      indexMd: memSvc.getIndexMarkdown(),
+    }
+  }
+
+  public saveProjectMemoryEntry(
+    project: ProjectSummary,
+    params: {
+      id?: string
+      category?: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision'
+      title?: string
+      information: string
+      source?: string
+      confidence?: 'verified' | 'assumed' | 'pending'
+    }
+  ): string {
+    const memSvc = this.getMemoryService(project.rootPath)
+    const slug =
+      params.id?.trim() ||
+      params.information
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 42) ||
+      `mem-${Date.now().toString(36)}`
+
+    return memSvc.saveMemory({
+      id: `${slug}-${Math.random().toString(36).slice(2, 5)}`,
+      project_id: project.id,
+      category: params.category || 'architecture',
+      title: params.title,
+      information: params.information.trim(),
+      source: params.source?.trim() || 'Added in Aidly AI',
+      verified_date: new Date().toISOString().split('T')[0],
+      confidence: params.confidence || 'verified',
+    })
+  }
+
+  public toggleMemoryPin(project: ProjectSummary, id: string): boolean {
+    const memSvc = this.getMemoryService(project.rootPath)
+    const privateDir = memSvc.getPrivateMemoryDir()
+    const pinned = this.readPinnedMemoryIds(privateDir)
+    const next = !pinned.has(id)
+    if (next) pinned.add(id)
+    else pinned.delete(id)
+    this.writePinnedMemoryIds(privateDir, pinned)
+    return next
+  }
+
+  public deleteProjectMemory(project: ProjectSummary, id: string): boolean {
+    const memSvc = this.getMemoryService(project.rootPath)
+    const privateDir = memSvc.getPrivateMemoryDir()
+    const safeId = id
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    const atomicPath = path.join(privateDir, 'entries', `${safeId}.md`)
+    if (!fs.existsSync(atomicPath)) return false
+    fs.unlinkSync(atomicPath)
+    const pinned = this.readPinnedMemoryIds(privateDir)
+    if (pinned.delete(safeId)) {
+      this.writePinnedMemoryIds(privateDir, pinned)
+    }
+    memSvc.syncIndex()
+    return true
+  }
+
+  public getGlobalMemoryFiles(): GlobalMemoryFile[] {
+    const dir = path.join(this.config.workbenchRoot, 'memory', 'global')
+    if (!fs.existsSync(dir)) return []
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.md'))
+      .sort()
+      .map((f) => {
+        const full = path.join(dir, f)
+        return {
+          name: f,
+          path: toDisplayPath(full),
+          content: fs.readFileSync(full, 'utf-8'),
+        }
+      })
+  }
+
+  public getKnowledgeDocs(project: ProjectSummary): KnowledgeDocItem[] {
+    const candidates: Array<{ name: string; rel: string; kind: string; scope: string }> = [
+      { name: 'AGENTS.md', rel: 'AGENTS.md', kind: 'Markdown', scope: project.name },
+      { name: '.agent/CONTEXT.md', rel: '.agent/CONTEXT.md', kind: 'Markdown', scope: project.name },
+      { name: '.agent/DECISIONS.md', rel: '.agent/DECISIONS.md', kind: 'ADR', scope: project.name },
+      { name: '.agent/STATUS.md', rel: '.agent/STATUS.md', kind: 'Handoff', scope: project.name },
+      { name: '.agent/SERVER_RUNBOOK.md', rel: '.agent/SERVER_RUNBOOK.md', kind: 'Runbook', scope: project.name },
+    ]
+    const out: KnowledgeDocItem[] = []
+    for (const c of candidates) {
+      const abs = path.join(project.rootPath, c.rel)
+      if (!fs.existsSync(abs)) continue
+      const stat = fs.statSync(abs)
+      const content = fs.readFileSync(abs, 'utf-8')
+      const chunks = Math.max(1, content.split(/^#{1,3}\s/m).length - 1)
+      out.push({
+        id: `DOC-${c.rel}`,
+        name: c.name,
+        kind: c.kind,
+        size: stat.size >= 1024 ? `${(stat.size / 1024).toFixed(1)} KB` : `${stat.size} B`,
+        chunks,
+        status: 'indexed',
+        updated: stat.mtime.toISOString().split('T')[0],
+        project: c.scope,
+        path: `${project.displayRoot}/${c.rel}`,
+      })
+    }
+
+    try {
+      const memSvc = this.getMemoryService(project.rootPath)
+      const idxPath = path.join(memSvc.getPrivateMemoryDir(), 'INDEX.md')
+      if (fs.existsSync(idxPath)) {
+        const stat = fs.statSync(idxPath)
+        const lines = fs.readFileSync(idxPath, 'utf-8').split(/\r?\n/).filter((l) => l.startsWith('- `')).length
+        out.unshift({
+          id: 'DOC-INDEX',
+          name: 'Memory FTS5 Index (INDEX.md)',
+          kind: 'SQLite FTS5',
+          size: stat.size >= 1024 ? `${(stat.size / 1024).toFixed(1)} KB` : `${stat.size} B`,
+          chunks: lines,
+          status: 'indexed',
+          updated: stat.mtime.toISOString().split('T')[0],
+          project: project.name,
+          path: toDisplayPath(idxPath),
+        })
+      }
+    } catch {
+      // Ignore if memory uninitialized
+    }
+
+    return out
   }
 }

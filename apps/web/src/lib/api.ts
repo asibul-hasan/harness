@@ -1,5 +1,5 @@
 import type { Approval, AuditEntry, Model, Project, Risk, Status } from '../data'
-import type { ContextPart, InstructionLayer } from '../memory'
+import type { ContextPart, InstructionLayer, MemNode, MemoryEntry } from '../memory'
 import type { ExecState, Msg, ToolCall } from '../screens/chat/types'
 import type { AgentMode, Decision, PermMode } from '../store'
 
@@ -109,6 +109,58 @@ export interface LiveApproval extends Approval {
   decision?: Decision
 }
 
+export interface LiveMemoryEntry extends MemoryEntry {
+  title?: string
+  summary?: string
+  category?: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision'
+  confidence?: 'verified' | 'assumed' | 'pending'
+}
+
+export interface PendingProposalItem {
+  id: string
+  category: string
+  title: string
+  summary: string
+  information: string
+  source: string
+  confidence: string
+  proposed_at: string
+}
+
+export interface LiveMemoryBundle {
+  namespace: string
+  privateDir: string
+  entries: LiveMemoryEntry[]
+  pendingProposals: PendingProposalItem[]
+  indexMd: string
+}
+
+export interface GlobalMemoryFile {
+  name: string
+  path: string
+  content: string
+}
+
+export interface KnowledgeDocItem {
+  id: string
+  name: string
+  kind: string
+  size: string
+  chunks: number
+  status: 'indexed' | 'stale' | 'indexing'
+  updated: string
+  project: string
+  path: string
+}
+
+export interface CompactionRecord {
+  id: string
+  at: string
+  summarizedCount: number
+  savedTokens: number
+  summaryId: string
+}
+
 export interface LiveSession {
   id: string
   title: string
@@ -132,6 +184,8 @@ export interface LiveSession {
   contextParts: ContextPart[]
   activity: Array<{ t: string; k: string; d: string; m: string }>
   files: Array<{ p: string; kind: 'Attached' | 'Created' | 'Modified' | 'Referenced'; add: number; del: number }>
+  summaryTree?: MemNode[]
+  compactions?: CompactionRecord[]
 }
 
 export interface RawProject {
@@ -165,6 +219,9 @@ export interface WorkbenchBootstrap {
   gitChanges: Array<{ path: string; kind: 'Created' | 'Modified' }>
   repos: LiveRepo[]
   instructions: InstructionLayer[]
+  memory: LiveMemoryBundle
+  globalMemory: GlobalMemoryFile[]
+  knowledge: KnowledgeDocItem[]
 }
 
 export type StreamEvent =
@@ -347,6 +404,49 @@ export const api = {
     jsonFetch<{ keyHint: string | null; providers: LiveProvider[]; models: WorkbenchBootstrap['models'] }>(
       `/api/providers/${providerId}/key`,
       { method: 'POST', body: JSON.stringify({ apiKey }) }
+    ),
+  queryMemory: (q = '', category?: string) => {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (category) params.set('category', category)
+    const qs = params.toString()
+    return jsonFetch<LiveMemoryBundle>(`/api/workbench/memory${qs ? '?' + qs : ''}`)
+  },
+  saveMemory: (payload: {
+    category: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision'
+    information: string
+    title?: string
+    source?: string
+    confidence?: 'verified' | 'assumed' | 'pending'
+  }) =>
+    jsonFetch<{ message: string; memory: LiveMemoryBundle; knowledge: KnowledgeDocItem[] }>(
+      '/api/workbench/memory',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  promotePendingMemories: (ids?: string[]) =>
+    jsonFetch<{ promoted: string[]; remaining: number; memory: LiveMemoryBundle; knowledge: KnowledgeDocItem[] }>(
+      '/api/workbench/memory/promote',
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    ),
+  syncMemoryIndex: () =>
+    jsonFetch<{ indexedCount: number; memory: LiveMemoryBundle; knowledge: KnowledgeDocItem[] }>(
+      '/api/workbench/memory/sync',
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  toggleMemoryPin: (id: string) =>
+    jsonFetch<{ pinned: boolean; memory: LiveMemoryBundle }>(
+      `/api/workbench/memory/${encodeURIComponent(id)}/pin`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  deleteMemory: (id: string) =>
+    jsonFetch<{ deleted: boolean; memory: LiveMemoryBundle; knowledge: KnowledgeDocItem[] }>(
+      `/api/workbench/memory/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  compactChat: (sessionId: string) =>
+    jsonFetch<{ session: LiveSession; sessions: LiveSession[] }>(
+      `/api/chats/${encodeURIComponent(sessionId)}/compact`,
+      { method: 'POST', body: JSON.stringify({}) }
     ),
 }
 

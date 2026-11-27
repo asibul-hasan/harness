@@ -120,6 +120,14 @@ function ContextTab() {
         <div className="mb-1.5 flex items-center justify-between">
           <SectionLabel>Summary tree</SectionLabel>
           <span className="flex items-center gap-2 text-[10.5px] text-muted">
+            {s.daemonConnected && (s.activeSession?.messages.length || 0) > 2 && (
+              <button
+                onClick={() => void s.compactActiveSession()}
+                className="font-medium text-accent-fg hover:underline"
+              >
+                Compact
+              </button>
+            )}
             <span className="flex items-center gap-1">
               <Eye className="size-3 text-success-fg" />
               in context
@@ -127,20 +135,37 @@ function ContextTab() {
           </span>
         </div>
         <div className="rounded-lg border border-line bg-surface p-1">
-          {TREE.map((n) => (
-            <TreeNode key={n.id} n={n} depth={0} onOpen={setMsg} />
-          ))}
+          {s.daemonConnected ? (
+            (s.activeSession?.summaryTree || []).length > 0 ? (
+              (s.activeSession?.summaryTree || []).map((n) => (
+                <TreeNode key={n.id} n={n} depth={0} onOpen={setMsg} />
+              ))
+            ) : (
+              <div className="px-2 py-2.5 text-[11.5px] text-muted">
+                No compactions yet in this session.
+              </div>
+            )
+          ) : (
+            TREE.map((n) => <TreeNode key={n.id} n={n} depth={0} onOpen={setMsg} />)
+          )}
         </div>
       </div>
 
       <div>
         <SectionLabel className="mb-1.5">Compaction events</SectionLabel>
         <div className="space-y-1.5 text-[12px]">
-          {[
-            { t: '42 min ago', d: '38 msgs → S2.1, S2.2', saved: '61.4K' },
-            { t: '1 h ago', d: '22 msgs → S1.1, S1.2', saved: '28.9K' },
-          ].map((e) => (
-            <div key={e.t} className="flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1.5">
+          {(s.daemonConnected
+            ? (s.activeSession?.compactions || []).map((c) => ({
+                t: c.at,
+                d: `${c.summarizedCount} msgs → ${c.summaryId}`,
+                saved: fmt(c.savedTokens),
+              }))
+            : [
+                { t: '42 min ago', d: '38 msgs → S2.1, S2.2', saved: '61.4K' },
+                { t: '1 h ago', d: '22 msgs → S1.1, S1.2', saved: '28.9K' },
+              ]
+          ).map((e) => (
+            <div key={e.t + e.d} className="flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1.5">
               <Layers className="size-3.5 text-accent-fg" />
               <span className="flex-1">{e.d}</span>
               <span className="font-mono text-[10.5px] text-muted">
@@ -148,6 +173,11 @@ function ContextTab() {
               </span>
             </div>
           ))}
+          {s.daemonConnected && (s.activeSession?.compactions || []).length === 0 && (
+            <div className="rounded-md bg-surface-2 px-2.5 py-1.5 text-[11.5px] text-muted">
+              Compactions appear here when history is summarized.
+            </div>
+          )}
         </div>
       </div>
 

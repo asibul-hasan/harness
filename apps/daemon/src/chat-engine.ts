@@ -14,6 +14,7 @@ import type {
   ModelInfo,
   PermMode,
   ProjectSummary,
+  SummaryNode,
   ToolCallRecord,
 } from './types.js'
 import type { WorkbenchBridge } from './workbench-bridge.js'
@@ -75,6 +76,140 @@ export class ChatEngine {
         : m
     )
     session.execState = 'interrupted'
+    return this.sessions.saveSession(project, session)
+  }
+
+  public compactSession(project: ProjectSummary, sessionId: string): ChatSession {
+    const session = this.sessions.getSession(project, sessionId)
+    if (!session) {
+      throw new Error(`Session '${sessionId}' not found.`)
+    }
+
+    const nonCompact = session.messages.filter((m) => m.kind !== 'compaction')
+    if (nonCompact.length <= 2) {
+      return session
+    }
+
+    const keepCount = Math.min(4, Math.max(2, Math.floor(nonCompact.length / 3)))
+    const toCompact = nonCompact.slice(0, nonCompact.length - keepCount)
+    const remaining = nonCompact.slice(nonCompact.length - keepCount)
+
+    if (toCompact.length === 0) {
+      return session
+    }
+
+    const childNodes: SummaryNode[] = toCompact
+      .filter((m) => m.kind === 'user' || m.kind === 'assistant' || m.kind === 'tool')
+      .map((m, idx) => {
+        if (m.kind === 'user') {
+          return {
+            id: `M${idx + 1}`,
+            title: m.text.split(/\r?\n/)[0].slice(0, 64) || 'User message',
+            level: 'msg',
+            tokens: estTokens(m.text),
+            inCtx: false,
+            who: 'You',
+            text: m.text,
+          }
+        }
+        if (m.kind === 'assistant') {
+          return {
+            id: `M${idx + 1}`,
+            title: m.text.split(/\r?\n/)[0].slice(0, 64) || 'Assistant reply',
+            level: 'msg',
+            tokens: estTokens(m.text),
+            inCtx: false,
+            who: `Aidly AI · ${m.model}`,
+            text: m.text,
+          }
+        }
+        const toolBody = m.kind === 'tool' ? m.call.result || JSON.stringify(m.call.args) : ''
+        return {
+          id: `M${idx + 1}`,
+          title: m.kind === 'tool' ? `${m.call.server}.${m.call.tool}` : 'Tool call',
+          level: 'msg',
+          tokens: estTokens(toolBody),
+          inCtx: false,
+          who: m.kind === 'tool' ? `${m.call.server}.${m.call.tool}` : 'Tool',
+          text: toolBody,
+        }
+      })
+
+    const originalTokens = childNodes.reduce((sum, n) => sum + n.tokens, 0)
+    const firstUser = childNodes.find((n) => n.who === 'You')?.text || session.title
+    const summaryText = [
+      `Compacted ${toCompact.length} messages (${childNodes.filter((n) => n.who === 'You').length} prompts).`,
+      `Topic: ${firstUser.slice(0, 140)}`,
+      `Touched tools/outputs: ${childNodes.filter((n) => n.who !== 'You' && !n.who?.startsWith('Aidly AI')).map((n) => n.who).slice(0, 5).join(', ') || 'conversation only'}.`,
+    ].join(' ')
+    const summaryTokens = Math.max(24, estTokens(summaryText))
+    const savedTokens = Math.max(0, originalTokens - summaryTokens)
+
+    const existingTree = session.summaryTree || []
+    const l1Id = `S1.${existingTree.reduce((c, root) => c + (root.children?.length || 1), 0) + 1}`
+    const l1Node: SummaryNode = {
+      id: l1Id,
+      title: firstUser.slice(0, 56) || 'Compacted segment',
+      level: 'L1',
+      tokens: summaryTokens,
+      inCtx: true,
+      compacted: 'Just now',
+      summary: summaryText,
+      children: childNodes,
+    }
+
+    if (existingTree.length === 0) {
+      session.summaryTree = [
+        {
+          id: 'S3',
+          title: `Session: ${session.title}`,
+          level: 'L3',
+          tokens: summaryTokens,
+          inCtx: true,
+          compacted: 'Just now',
+          summary: summaryText,
+          children: [l1Node],
+        },
+      ]
+    } else {
+      const root = existingTree[0]
+      root.children = [...(root.children || []), l1Node]
+      root.tokens = root.children.reduce((s, c) => s + c.tokens, 0)
+      root.compacted = 'Just now'
+      root.summary = `${root.children.length} compacted segments covering ${session.title}.`
+      session.summaryTree = existingTree
+    }
+
+    const compId = `CMP-${Date.now().toString(36).toUpperCase()}`
+    session.compactions = [
+      {
+        id: compId,
+        at: nowClock(),
+        summarizedCount: toCompact.length,
+        savedTokens,
+        summaryId: l1Id,
+      },
+      ...(session.compactions || []),
+    ]
+
+    session.messages = [
+      {
+        id: uid(),
+        kind: 'compaction',
+        summarized: toCompact.length,
+        saved: savedTokens,
+        createdAt: new Date().toISOString(),
+      },
+      ...remaining,
+    ]
+    const mind = this.bridge.loadProjectMind(project)
+    session.contextParts = this.computeContextParts(project, mind, session, [], '')
+    session.usage.context = session.contextParts.reduce((sum, p) => sum + p.t, 0)
+    this.addActivity(session, {
+      k: 'compact',
+      d: `Compacted ${toCompact.length} msgs → ${l1Id}`,
+      m: `-${savedTokens} tok`,
+    })
     return this.sessions.saveSession(project, session)
   }
 
@@ -234,6 +369,18 @@ export class ChatEngine {
         origin: { route: 'memory', ref: 'project' },
         sample: mind.memoryIndexMd.slice(0, 140) || 'No project memory entries yet.',
       },
+      ...((session.summaryTree && session.summaryTree.length > 0)
+        ? [
+            {
+              k: 'Summary tree (L1-L3)',
+              t: session.summaryTree.reduce((s, n) => s + n.tokens, 0),
+              c: '#F59E0B',
+              src: `${session.compactions?.length || 1} compactions`,
+              origin: { route: 'memory' as const, ref: 'tree' },
+              sample: session.summaryTree[0]?.summary || session.summaryTree[0]?.title || 'Summary tree',
+            },
+          ]
+        : []),
       {
         k: 'Conversation history',
         t: Math.ceil(historyChars / 4),
@@ -276,6 +423,12 @@ export class ChatEngine {
     session: ChatSession
   ): LlmConversationItem[] {
     const out: LlmConversationItem[] = [{ role: 'system', content: systemPrompt }]
+    if (session.summaryTree && session.summaryTree.length > 0) {
+      const summaries = session.summaryTree
+        .map((n) => `[${n.id} ${n.level}] ${n.summary || n.title}`)
+        .join('\n')
+      out.push({ role: 'system', content: `### Compacted Session History Summary\n${summaries}` })
+    }
     for (const m of session.messages.slice(-40)) {
       if (m.kind === 'user') {
         const attachmentNote =

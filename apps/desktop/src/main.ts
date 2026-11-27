@@ -75,6 +75,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 1100,
     minHeight: 720,
+    show: false,
     title: 'Aidly AI',
     backgroundColor: '#111827',
     autoHideMenuBar: true,
@@ -85,6 +86,16 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
     },
+  })
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show()
+    mainWindow?.focus()
+  })
+
+  mainWindow.webContents.on('did-fail-load', (_ev, code, desc) => {
+    console.error(`[aidly-desktop] Failed to load UI (${code}): ${desc}`)
+    mainWindow?.show()
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

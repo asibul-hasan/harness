@@ -81,6 +81,8 @@ export class SessionStore {
       contextParts: [],
       activity: [],
       files: [],
+      summaryTree: [],
+      compactions: [],
       sessionApprovedTools: [],
       pendingExecutions: {},
     }

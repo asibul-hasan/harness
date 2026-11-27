@@ -107,6 +107,9 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         const gitChanges = bridge.getGitChanges(activeProject)
         const repos = bridge.listRepositories()
         const instructions = bridge.getInstructionLayers(activeProject)
+        const memory = bridge.queryProjectMemory(activeProject, '')
+        const globalMemory = bridge.getGlobalMemoryFiles()
+        const knowledge = bridge.getKnowledgeDocs(activeProject)
 
         sendJson(res, 200, {
           projects,
@@ -122,6 +125,9 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           gitChanges,
           repos,
           instructions,
+          memory,
+          globalMemory,
+          knowledge,
         })
         return
       }
@@ -147,6 +153,9 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
           gitChanges: bridge.getGitChanges(activeProject),
           repos: bridge.listRepositories(),
           instructions: bridge.getInstructionLayers(activeProject),
+          memory: bridge.queryProjectMemory(activeProject, ''),
+          globalMemory: bridge.getGlobalMemoryFiles(),
+          knowledge: bridge.getKnowledgeDocs(activeProject),
         })
         return
       }
@@ -247,6 +256,108 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
       if (req.method === 'GET' && pathname === '/api/workbench/fs/dirs') {
         const dirParam = url.searchParams.get('path') || undefined
         sendJson(res, 200, bridge.listDirectories(dirParam))
+        return
+      }
+
+      // Phase 3: Scoped Project Memory (FTS5 + Atomic Markdown + Pending Proposals)
+      if (req.method === 'GET' && pathname === '/api/workbench/memory') {
+        const activeProject = bridge.getActiveProject()
+        const q = url.searchParams.get('q') || ''
+        const cat = url.searchParams.get('category') || undefined
+        sendJson(res, 200, bridge.queryProjectMemory(activeProject, q, cat))
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workbench/memory') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const msg = bridge.saveProjectMemoryEntry(activeProject, {
+          id: body.id,
+          category: body.category,
+          title: body.title,
+          information: String(body.information || body.text || ''),
+          source: body.source,
+          confidence: body.confidence,
+        })
+        sendJson(res, 201, {
+          message: msg,
+          memory: bridge.queryProjectMemory(activeProject, ''),
+          knowledge: bridge.getKnowledgeDocs(activeProject),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workbench/memory/propose') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const memSvc = bridge.getMemoryService(activeProject.rootPath)
+        const proposal = memSvc.proposeMemory({
+          id: String(body.id || `prop-${Date.now().toString(36)}`),
+          category: body.category || 'architecture',
+          title: body.title,
+          summary: body.summary,
+          information: String(body.information || ''),
+          source: String(body.source || 'Aidly AI session'),
+          confidence: body.confidence || 'assumed',
+        })
+        sendJson(res, 201, { proposal, memory: bridge.queryProjectMemory(activeProject, '') })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workbench/memory/promote') {
+        const body = await readJsonBody(req)
+        const activeProject = bridge.getActiveProject()
+        const memSvc = bridge.getMemoryService(activeProject.rootPath)
+        const ids = Array.isArray(body.ids) ? body.ids.map(String) : undefined
+        const result = memSvc.promotePendingMemories(ids)
+        sendJson(res, 200, {
+          ...result,
+          memory: bridge.queryProjectMemory(activeProject, ''),
+          knowledge: bridge.getKnowledgeDocs(activeProject),
+        })
+        return
+      }
+
+      if (req.method === 'POST' && pathname === '/api/workbench/memory/sync') {
+        const activeProject = bridge.getActiveProject()
+        const memSvc = bridge.getMemoryService(activeProject.rootPath)
+        const synced = memSvc.syncIndex()
+        sendJson(res, 200, {
+          ...synced,
+          memory: bridge.queryProjectMemory(activeProject, ''),
+          knowledge: bridge.getKnowledgeDocs(activeProject),
+        })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/workbench/memory/global') {
+        sendJson(res, 200, { files: bridge.getGlobalMemoryFiles() })
+        return
+      }
+
+      if (req.method === 'GET' && pathname === '/api/workbench/memory/knowledge') {
+        const activeProject = bridge.getActiveProject()
+        sendJson(res, 200, { docs: bridge.getKnowledgeDocs(activeProject) })
+        return
+      }
+
+      const memPinMatch = pathname.match(/^\/api\/workbench\/memory\/([^/]+)\/pin$/)
+      if (memPinMatch && req.method === 'POST') {
+        const activeProject = bridge.getActiveProject()
+        const pinned = bridge.toggleMemoryPin(activeProject, decodeURIComponent(memPinMatch[1]))
+        sendJson(res, 200, { pinned, memory: bridge.queryProjectMemory(activeProject, '') })
+        return
+      }
+
+      const memDelMatch = pathname.match(/^\/api\/workbench\/memory\/([^/]+)$/)
+      if (memDelMatch && req.method === 'DELETE') {
+        const activeProject = bridge.getActiveProject()
+        const deleted = bridge.deleteProjectMemory(activeProject, decodeURIComponent(memDelMatch[1]))
+        sendJson(res, deleted ? 200 : 404, {
+          deleted,
+          memory: bridge.queryProjectMemory(activeProject, ''),
+          knowledge: bridge.getKnowledgeDocs(activeProject),
+        })
         return
       }
 
@@ -360,6 +471,14 @@ export function createDaemonServer(overrides?: Partial<DaemonConfig>): DaemonRun
         const activeProject = bridge.getActiveProject()
         const session = chat.stopSession(activeProject, stopMatch[1])
         sendJson(res, session ? 200 : 404, { session })
+        return
+      }
+
+      const compactMatch = pathname.match(/^\/api\/chats\/([^/]+)\/compact$/)
+      if (compactMatch && req.method === 'POST') {
+        const activeProject = bridge.getActiveProject()
+        const session = chat.compactSession(activeProject, compactMatch[1])
+        sendJson(res, 200, { session, sessions: sessions.listSessions(activeProject) })
         return
       }
 

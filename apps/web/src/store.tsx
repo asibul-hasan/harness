@@ -21,8 +21,11 @@ import {
   api,
   desktop,
   mapRawProjectToUi,
+  type GlobalMemoryFile,
+  type KnowledgeDocItem,
   type LiveApproval,
   type LiveMcpServer,
+  type LiveMemoryBundle,
   type LiveProject,
   type LiveProvider,
   type LiveRepo,
@@ -125,6 +128,9 @@ function useStoreValue() {
   const [gitChanges, setGitChanges] = useState<Array<{ path: string; kind: 'Created' | 'Modified' }>>([])
   const [liveRepos, setLiveRepos] = useState<LiveRepo[]>([])
   const [liveInstructions, setLiveInstructions] = useState<InstructionLayer[]>(INSTRUCTION_LAYERS)
+  const [liveMemory, setLiveMemory] = useState<LiveMemoryBundle | null>(null)
+  const [liveGlobalMemory, setLiveGlobalMemory] = useState<GlobalMemoryFile[]>([])
+  const [liveKnowledge, setLiveKnowledge] = useState<KnowledgeDocItem[]>([])
 
   const chatStreamApprovalRef = useRef<
     ((planId: string, decision: Decision) => Promise<void>) | null
@@ -188,6 +194,9 @@ function useStoreValue() {
       setGitChanges(boot.gitChanges)
       if (boot.repos) setLiveRepos(boot.repos)
       if (boot.instructions) setLiveInstructions(boot.instructions)
+      if (boot.memory) setLiveMemory(boot.memory)
+      if (boot.globalMemory) setLiveGlobalMemory(boot.globalMemory)
+      if (boot.knowledge) setLiveKnowledge(boot.knowledge)
     } catch (err: any) {
       setDaemonConnected(false)
       setDaemonError(err?.message || 'Aidly AI daemon unreachable')
@@ -225,6 +234,9 @@ function useStoreValue() {
         if (res.gitChanges) setGitChanges(res.gitChanges)
         if (res.repos) setLiveRepos(res.repos)
         if (res.instructions) setLiveInstructions(res.instructions)
+        if (res.memory) setLiveMemory(res.memory)
+        if (res.globalMemory) setLiveGlobalMemory(res.globalMemory)
+        if (res.knowledge) setLiveKnowledge(res.knowledge)
       } catch (err: any) {
         toast(`Failed switching project: ${err?.message || err}`, 'danger')
       }
@@ -306,6 +318,67 @@ function useStoreValue() {
       return res.instructions
     },
     []
+  )
+
+  const searchWorkbenchMemory = useCallback(async (q: string, category?: string) => {
+    const bundle = await api.queryMemory(q, category)
+    setLiveMemory(bundle)
+    return bundle
+  }, [])
+
+  const addWorkbenchMemory = useCallback(
+    async (payload: {
+      category: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision'
+      information: string
+      title?: string
+      source?: string
+    }) => {
+      const res = await api.saveMemory(payload)
+      setLiveMemory(res.memory)
+      setLiveKnowledge(res.knowledge)
+      return res.memory
+    },
+    []
+  )
+
+  const promoteWorkbenchPendingMemories = useCallback(async (ids?: string[]) => {
+    const res = await api.promotePendingMemories(ids)
+    setLiveMemory(res.memory)
+    setLiveKnowledge(res.knowledge)
+    return res
+  }, [])
+
+  const toggleWorkbenchMemoryPin = useCallback(async (id: string) => {
+    const res = await api.toggleMemoryPin(id)
+    setLiveMemory(res.memory)
+    return res.pinned
+  }, [])
+
+  const deleteWorkbenchMemory = useCallback(async (id: string) => {
+    const res = await api.deleteMemory(id)
+    setLiveMemory(res.memory)
+    setLiveKnowledge(res.knowledge)
+    return res.deleted
+  }, [])
+
+  const syncWorkbenchMemory = useCallback(async () => {
+    const res = await api.syncMemoryIndex()
+    setLiveMemory(res.memory)
+    setLiveKnowledge(res.knowledge)
+    return res.indexedCount
+  }, [])
+
+  const compactActiveSession = useCallback(
+    async (sessionId?: string) => {
+      const targetId = sessionId || activeSession?.id
+      if (!targetId) return null
+      const res = await api.compactChat(targetId)
+      syncFromSession(res.session)
+      setLiveSessions(res.sessions)
+      toast('Compacted session history into summary tree', 'success')
+      return res.session
+    },
+    [activeSession?.id, syncFromSession, toast]
   )
 
   const createNewChat = useCallback(async () => {
@@ -524,6 +597,9 @@ function useStoreValue() {
     liveSessions,
     liveRepos,
     liveInstructions,
+    liveMemory,
+    liveGlobalMemory,
+    liveKnowledge,
     sessionsForUi,
     activeSession,
     setActiveSession: syncFromSession,
@@ -535,6 +611,13 @@ function useStoreValue() {
     createWorkbenchProject,
     fixWorkbenchIdentity,
     saveWorkbenchInstruction,
+    searchWorkbenchMemory,
+    addWorkbenchMemory,
+    promoteWorkbenchPendingMemories,
+    toggleWorkbenchMemoryPin,
+    deleteWorkbenchMemory,
+    syncWorkbenchMemory,
+    compactActiveSession,
     createNewChat,
     selectChat,
     registerStreamApprovalHandler,

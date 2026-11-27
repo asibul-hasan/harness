@@ -156,6 +156,71 @@ export interface PendingToolExecution {
   assistantToolCallId?: string
 }
 
+export interface SummaryNode {
+  id: string
+  title: string
+  level: string
+  tokens: number
+  inCtx: boolean
+  children?: SummaryNode[]
+  text?: string
+  who?: string
+  summary?: string
+  compacted?: string
+}
+
+export interface CompactionRecord {
+  id: string
+  at: string
+  summarizedCount: number
+  savedTokens: number
+  summaryId: string
+}
+
+export interface UiMemoryEntry {
+  id: string
+  title: string
+  summary: string
+  text: string
+  category: 'architecture' | 'business_rule' | 'coding' | 'server' | 'decision'
+  project: string
+  source: string
+  kind: 'fact' | 'decision' | 'preference' | 'constraint'
+  confidence: 'verified' | 'assumed' | 'pending'
+  pinned: boolean
+  uses: number
+  added: string
+}
+
+export interface PendingProposalItem {
+  id: string
+  category: string
+  title: string
+  summary: string
+  information: string
+  source: string
+  confidence: string
+  proposed_at: string
+}
+
+export interface KnowledgeDocItem {
+  id: string
+  name: string
+  kind: string
+  size: string
+  chunks: number
+  status: 'indexed' | 'stale'
+  updated: string
+  project: string
+  path: string
+}
+
+export interface GlobalMemoryFile {
+  name: string
+  path: string
+  content: string
+}
+
 export interface ChatSession {
   id: string
   title: string
@@ -171,6 +236,8 @@ export interface ChatSession {
   contextParts: ContextPartItem[]
   activity: ActivityEvent[]
   files: TouchedFile[]
+  summaryTree?: SummaryNode[]
+  compactions?: CompactionRecord[]
   sessionApprovedTools: string[]
   pendingExecutions: Record<string, PendingToolExecution>
 }
