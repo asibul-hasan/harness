@@ -69,7 +69,7 @@ export function Popover({
             items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1) + items.length) % items.length].focus()
           }}
           className={cx(
-            'animate-forge-in absolute z-40 min-w-48 rounded-xl border border-line bg-surface p-1.5 shadow-2xl',
+            'animate-forge-in absolute z-50 min-w-48 rounded-xl border border-line bg-surface p-1.5 shadow-2xl',
             side === 'bottom' ? 'top-full mt-1.5' : 'bottom-full mb-1.5',
             align === 'left' ? 'left-0' : align === 'right' ? 'right-0' : 'left-1/2 -translate-x-1/2',
             className,
